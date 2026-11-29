@@ -1160,9 +1160,18 @@ class Client:
     def refresh_dataset(
         self, dataset: str, refresh_opts: RefreshOpts | None = None
     ) -> Any:
+        r"""Refresh an accelerated dataset.
+
+        Backed by ``POST /v1/datasets/{dataset}/acceleration/refresh``. The name
+        is sent as one encoded path segment, so it always names the dataset it
+        spells. A name the runtime could never match, or one a decoding proxy
+        could split into another route (empty, ``.``, ``..``, or containing
+        ``/``, ``\`` or ``%``), raises :class:`SpiceAIError` before any request
+        is sent.
+        """
         response = self.http.send_request(
             "POST",
-            f"/v1/datasets/{dataset}/acceleration/refresh",
+            f"/v1/datasets/{_dataset_path_segment(dataset)}/acceleration/refresh",
             body=(
                 json.dumps(refresh_opts.to_dict())
                 if refresh_opts is not None
@@ -1378,3 +1387,28 @@ class _ArrowFlightCallThread(threading.Thread):
         super().join(timeout)
         if self._exc:
             raise self._exc
+
+
+def _dataset_path_segment(dataset: str) -> str:
+    r"""Encode a dataset name as a single URL path segment.
+
+    The name is caller input that reaches the runtime inside the request path.
+    Spliced in as-is, ``/``, ``?`` and ``#`` change the route and ``..`` is
+    resolved away, so ``"orders/acceleration/refresh#"`` refreshed ``orders``
+    and reported success. ``/`` and ``\`` are rejected rather than encoded
+    because a proxy that decodes the path before routing turns ``%2F`` back into
+    a separator, and ``%`` is rejected so a second decode cannot produce one.
+    """
+    if not isinstance(dataset, str) or not dataset:
+        raise SpiceAIError("dataset is required: pass the dataset's name.")
+    if dataset in (".", "..") or any(c in dataset for c in "/\\%"):
+        raise SpiceAIError(
+            f"Dataset name {dataset!r} cannot be sent in a request path: it is "
+            f"'.' or '..', or contains '/', '\\' or '%'."
+        )
+    try:
+        return quote(dataset, safe="")
+    except UnicodeEncodeError as exc:
+        raise SpiceAIError(
+            f"Dataset name {dataset!r} is not valid Unicode text."
+        ) from exc

@@ -15,6 +15,7 @@ import pytest
 from spicepy import Client
 from spicepy._client import ADBC_AVAILABLE, _ADBCClient, _Cert
 from spicepy.config import DEFAULT_LOCAL_FLIGHT_URL
+from spicepy.error import SpiceAIError
 
 
 class TestCert:
@@ -811,6 +812,76 @@ class TestClientRefreshDataset:
         result = client.refresh_dataset("my_dataset", opts)
 
         assert result == {"message": "success"}
+
+    @pytest.mark.parametrize(
+        ("dataset", "expected_segment"),
+        [
+            ("orders", "orders"),
+            ("orders?x", "orders%3Fx"),
+            ("orders#x", "orders%23x"),
+            ("my orders", "my%20orders"),
+            ("spice.public.orders", "spice.public.orders"),
+            ("données", "donn%C3%A9es"),
+            ("a..b", "a..b"),
+        ],
+    )
+    @patch("spicepy._client._SpiceFlight")
+    @patch("spicepy._client._Cert")
+    def test_refresh_dataset_sends_the_name_as_one_path_segment(
+        self,
+        mock_cert_class: MagicMock,
+        mock_flight_class: MagicMock,
+        dataset: str,
+        expected_segment: str,
+    ) -> None:
+        """'?', '#' and spaces in a name are encoded, never read as URL syntax."""
+        mock_cert_class.return_value = MagicMock(tls_root_certs=b"cert")
+
+        client = Client()
+        client.http = MagicMock()
+        client.http.send_request.return_value = {"message": "success"}
+
+        client.refresh_dataset(dataset)
+
+        path = client.http.send_request.call_args.args[1]
+        assert path == f"/v1/datasets/{expected_segment}/acceleration/refresh"
+
+    @pytest.mark.parametrize(
+        "dataset",
+        [
+            "",
+            ".",
+            "..",
+            "orders/acceleration/refresh#",
+            "../datasets/orders/acceleration/refresh?",
+            "orders/cdc",
+            "orders\\cdc",
+            "orders%2Fcdc",
+            "orders_\ud800",
+        ],
+    )
+    @patch("spicepy._client._SpiceFlight")
+    @patch("spicepy._client._Cert")
+    def test_refresh_dataset_rejects_names_that_would_change_the_route(
+        self,
+        mock_cert_class: MagicMock,
+        mock_flight_class: MagicMock,
+        dataset: str,
+    ) -> None:
+        """A name that could reach another route fails before any request.
+
+        Before, "orders/acceleration/refresh#" was spliced into the path, the
+        fragment dropped, and the POST refreshed ``orders`` and reported success.
+        """
+        mock_cert_class.return_value = MagicMock(tls_root_certs=b"cert")
+
+        client = Client()
+        client.http = MagicMock()
+
+        with pytest.raises(SpiceAIError):
+            client.refresh_dataset(dataset)
+
+        client.http.send_request.assert_not_called()
 
 
 class TestEdgeCases:
