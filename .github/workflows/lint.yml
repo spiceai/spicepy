@@ -28,10 +28,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-      - name: Install requirements
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+      - name: Install requirements from uv.lock
         run: |
-          pip install ".[test]"
+          uv sync --locked --extra test
       - name: Lint with ruff
         run: |
           ruff check spicepy tests
@@ -49,10 +53,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-      - name: Install requirements
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+      - name: Install requirements from uv.lock
         run: |
-          pip install ".[test]"
+          uv sync --locked --extra test
       - name: Analysing with pylint
         run: |
           pylint spicepy tests --fail-under=8.0
@@ -73,10 +81,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-      - name: Install requirements
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+      - name: Install requirements from uv.lock
         run: |
-          pip install ".[test]"
+          uv sync --locked --extra test
       - name: Type checking with mypy
         run: |
           mypy spicepy --ignore-missing-imports
@@ -94,10 +106,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-      - name: Install requirements
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+      - name: Install requirements from uv.lock
         run: |
-          pip install ".[test]"
+          uv sync --locked --extra test
       - name: Check formatting with black
         run: |
           black --check spicepy tests
@@ -111,10 +127,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-          cache: 'pip'
-      - name: Install requirements
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          python-version: '3.12'
+          activate-environment: true
+      - name: Install requirements from uv.lock
         run: |
-          pip install ".[test]"
+          uv sync --locked --extra test
       - name: Security scan with bandit
         run: |
           bandit -r spicepy -c pyproject.toml
