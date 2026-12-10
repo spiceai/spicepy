@@ -223,17 +223,25 @@ class SpiceDataFrame:
     # Set operations
     # ------------------------------------------------------------------
 
+    def _set_op(self, op: str, other: SpiceDataFrame) -> SpiceDataFrame:
+        # Each side is a subquery, so it stays one operand: SQL evaluates
+        # UNION and EXCEPT left to right at equal precedence, and an operand's
+        # own ORDER BY or LIMIT is not allowed before a set operator.
+        return self._wrap(
+            f"SELECT * FROM {self._from()} {op} SELECT * FROM {other._from()}"
+        )
+
     def union(self, other: SpiceDataFrame, all: bool = False) -> SpiceDataFrame:
         op = "UNION ALL" if all else "UNION"
-        return self._wrap(f"{self._sql} {op} {other._sql}")
+        return self._set_op(op, other)
 
     def intersect(self, other: SpiceDataFrame, all: bool = False) -> SpiceDataFrame:
         op = "INTERSECT ALL" if all else "INTERSECT"
-        return self._wrap(f"{self._sql} {op} {other._sql}")
+        return self._set_op(op, other)
 
     def except_(self, other: SpiceDataFrame, all: bool = False) -> SpiceDataFrame:
         op = "EXCEPT ALL" if all else "EXCEPT"
-        return self._wrap(f"{self._sql} {op} {other._sql}")
+        return self._set_op(op, other)
 
     # ------------------------------------------------------------------
     # Joins
