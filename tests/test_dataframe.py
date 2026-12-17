@@ -6,6 +6,7 @@ produce the expected SQL but don't actually run any query.
 
 from __future__ import annotations
 
+import sqlite3
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -159,13 +160,14 @@ class TestSetOps:
     def test_union(self, df: SpiceDataFrame, client: MagicMock) -> None:
         other = SpiceDataFrame(client, 'SELECT * FROM "t2"')
         assert df.union(other).to_sql() == (
-            'SELECT * FROM "trips" UNION SELECT * FROM "t2"'
+            'SELECT * FROM (SELECT * FROM "trips") UNION SELECT * FROM (SELECT * FROM "t2")'
         )
 
     def test_union_all(self, df: SpiceDataFrame, client: MagicMock) -> None:
         other = SpiceDataFrame(client, 'SELECT * FROM "t2"')
         assert df.union(other, all=True).to_sql() == (
-            'SELECT * FROM "trips" UNION ALL SELECT * FROM "t2"'
+            'SELECT * FROM (SELECT * FROM "trips") '
+            'UNION ALL SELECT * FROM (SELECT * FROM "t2")'
         )
 
     def test_intersect(self, df: SpiceDataFrame, client: MagicMock) -> None:
@@ -175,6 +177,51 @@ class TestSetOps:
     def test_except(self, df: SpiceDataFrame, client: MagicMock) -> None:
         other = SpiceDataFrame(client, 'SELECT * FROM "t2"')
         assert "EXCEPT" in df.except_(other).to_sql()
+
+    # SQL evaluates UNION and EXCEPT left to right at equal precedence, so an
+    # operand that is itself a set operation must stay one operand.
+    # The generated SQL runs on stdlib sqlite3, which follows that rule too.
+    @staticmethod
+    def _rows(sql: str) -> list[int]:
+        conn = sqlite3.connect(":memory:")
+        for name, values in {"a": (1, 2, 3), "b": (1,), "c": (2,)}.items():
+            conn.execute(f"CREATE TABLE {name} (x INTEGER)")
+            conn.executemany(f"INSERT INTO {name} VALUES (?)", [(v,) for v in values])
+        return [row[0] for row in conn.execute(sql)]
+
+    @pytest.mark.parametrize(
+        ("method", "expected"),
+        [
+            ("except_", {3}),  # {1, 2, 3} - ({1} | {2})
+            ("intersect", set()),  # {1, 2, 3} & ({4} | {5})
+            ("union", {1, 2, 3}),
+        ],
+    )
+    def test_set_operand_is_one_operand(
+        self, client: MagicMock, method: str, expected: set[int]
+    ) -> None:
+        a = SpiceDataFrame(client, "SELECT x FROM a")
+        b = SpiceDataFrame(client, "SELECT x FROM b")
+        c = SpiceDataFrame(client, "SELECT x FROM c")
+        if method == "intersect":
+            b = SpiceDataFrame(client, "SELECT x + 3 AS x FROM b")
+            c = SpiceDataFrame(client, "SELECT x + 3 AS x FROM c")
+        sql = getattr(a, method)(b.union(c)).to_sql()
+        assert set(self._rows(sql)) == expected, sql
+
+    def test_union_all_keeps_left_duplicates(self, client: MagicMock) -> None:
+        a = SpiceDataFrame(client, "SELECT x FROM a UNION ALL SELECT x FROM a")
+        b = SpiceDataFrame(client, "SELECT x FROM b")
+        c = SpiceDataFrame(client, "SELECT x FROM c")
+        sql = a.union(b.union(c), all=True).to_sql()
+        # Six rows of a, then the distinct union {1, 2}: eight rows in all.
+        assert sorted(self._rows(sql)) == [1, 1, 1, 2, 2, 2, 3, 3], sql
+
+    def test_sorted_limited_operand_keeps_its_limit(self, client: MagicMock) -> None:
+        a = SpiceDataFrame(client, "SELECT x FROM a").sort("x").limit(1)
+        b = SpiceDataFrame(client, "SELECT x FROM c")
+        sql = a.union(b).to_sql()
+        assert sorted(self._rows(sql)) == [1, 2], sql
 
 
 class TestJoin:
