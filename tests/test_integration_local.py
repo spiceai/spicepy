@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import signal
 import threading
 import time
 
@@ -451,6 +452,17 @@ def test_list_active_queries_returns_a_list(client: Client) -> None:
 
 def test_cancel_active_query(client: Client) -> None:
     """Start a deliberately slow query on another thread, then cancel it."""
+    # pyarrow reports a server-cancelled Flight read by simulating a SIGINT in
+    # the main thread, even when the read runs on a worker thread. Ignore SIGINT
+    # until the worker has seen the cancellation so it cannot interrupt pytest.
+    previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        _cancel_active_query(client)
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+
+
+def _cancel_active_query(client: Client) -> None:
     started = threading.Event()
 
     def run_slow_query() -> None:
@@ -496,3 +508,8 @@ def test_cancel_active_query(client: Client) -> None:
 
     with pytest.raises(SpiceAIError):
         client.cancel_active_query("00000000-0000-0000-0000-000000000000")
+
+    # Wait for the Flight stream to observe the cancellation, so pyarrow's
+    # simulated SIGINT arrives while the caller still ignores it.
+    worker.join(timeout=60)
+    assert not worker.is_alive(), "cancelled query's stream never ended"
