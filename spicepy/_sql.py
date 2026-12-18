@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 from decimal import Decimal
+import math
 from typing import Any
 
 
@@ -20,20 +21,38 @@ def quote_qualified(*parts: str) -> str:
     return ".".join(quote_ident(p) for p in parts if p)
 
 
+def _quote_number(value: int | float | Decimal) -> str:
+    """Render a number, spelling NaN and infinity as DOUBLE casts."""
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "CAST('NaN' AS DOUBLE)"
+        return "CAST('inf' AS DOUBLE)" if value > 0 else "CAST('-inf' AS DOUBLE)"
+    if isinstance(value, Decimal) and not value.is_finite():
+        raise ValueError(
+            f"Cannot render Decimal({str(value)!r}) as a SQL literal: a SQL "
+            "DECIMAL has no NaN or infinity; pass a float for those."
+        )
+    return str(value)
+
+
 def quote_literal(value: Any) -> str:
     """Render a Python value as a SQL literal.
 
     Supports None, bool, int, float, Decimal, str, bytes, date, datetime, time,
     list (rendered as ``MAKE_ARRAY(...)``), and dict (rendered as
     ``NAMED_STRUCT(...)``); lists and dicts render their items recursively.
+    A NaN or infinite float renders as a DOUBLE cast of its name, since SQL
+    has no bare literal for it.
     Raises TypeError for unsupported types — use parameterized queries instead.
+    Raises ValueError for a NaN or infinite Decimal, which a SQL DECIMAL
+    cannot hold.
     """
     if value is None:
         return "NULL"
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if isinstance(value, (int, float, Decimal)):
-        return str(value)
+        return _quote_number(value)
     if isinstance(value, str):
         escaped = value.replace("'", "''")
         return "'" + escaped + "'"
