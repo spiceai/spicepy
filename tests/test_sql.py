@@ -47,8 +47,36 @@ class TestQuoteLiteral:
     def test_float(self) -> None:
         assert quote_literal(3.14) == "3.14"
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (float("nan"), "CAST('NaN' AS DOUBLE)"),
+            (float("inf"), "CAST('inf' AS DOUBLE)"),
+            (float("-inf"), "CAST('-inf' AS DOUBLE)"),
+        ],
+    )
+    def test_float_non_finite(self, value: float, expected: str) -> None:
+        assert quote_literal(value) == expected
+
+    def test_float_non_finite_in_list(self) -> None:
+        assert (
+            quote_literal([1.5, float("nan")])
+            == "MAKE_ARRAY(1.5, CAST('NaN' AS DOUBLE))"
+        )
+
+    def test_float_subclass_non_finite(self) -> None:
+        class MyFloat(float):
+            pass
+
+        assert quote_literal(MyFloat("inf")) == "CAST('inf' AS DOUBLE)"
+
     def test_decimal(self) -> None:
         assert quote_literal(Decimal("1.23")) == "1.23"
+
+    @pytest.mark.parametrize("value", ["NaN", "sNaN", "Infinity", "-Infinity"])
+    def test_decimal_non_finite_raises(self, value: str) -> None:
+        with pytest.raises(ValueError, match="DECIMAL has no NaN or infinity"):
+            quote_literal(Decimal(value))
 
     def test_string(self) -> None:
         assert quote_literal("hello") == "'hello'"
