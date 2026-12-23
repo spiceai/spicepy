@@ -70,8 +70,35 @@ class TestQuoteLiteral:
 
         assert quote_literal(MyFloat("inf")) == "CAST('inf' AS DOUBLE)"
 
-    def test_decimal(self) -> None:
-        assert quote_literal(Decimal("1.23")) == "1.23"
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("1.23", "CAST('1.23' AS DECIMAL(3, 2))"),
+            ("0.10", "CAST('0.10' AS DECIMAL(2, 2))"),
+            ("-7", "CAST('-7' AS DECIMAL(1, 0))"),
+            # More digits than a DOUBLE holds: a bare literal would round.
+            (
+                "12345678901234567.89",
+                "CAST('12345678901234567.89' AS DECIMAL(19, 2))",
+            ),
+            # Exponent forms render as plain digits, never as a float literal.
+            ("1E+3", "CAST('1000' AS DECIMAL(4, 0))"),
+            ("1.234E-7", "CAST('0.0000001234' AS DECIMAL(10, 10))"),
+            ("9" * 39, f"CAST('{'9' * 39}' AS DECIMAL(39, 0))"),
+        ],
+    )
+    def test_decimal_keeps_exact_digits(self, value: str, expected: str) -> None:
+        assert quote_literal(Decimal(value)) == expected
+
+    def test_decimal_too_wide_raises(self) -> None:
+        with pytest.raises(ValueError, match="at most 76"):
+            quote_literal(Decimal("1" * 77))
+
+    def test_decimal_in_list(self) -> None:
+        assert (
+            quote_literal([Decimal("1.5")])
+            == "MAKE_ARRAY(CAST('1.5' AS DECIMAL(2, 1)))"
+        )
 
     @pytest.mark.parametrize("value", ["NaN", "sNaN", "Infinity", "-Infinity"])
     def test_decimal_non_finite_raises(self, value: str) -> None:
