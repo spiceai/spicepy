@@ -41,12 +41,15 @@ def decimal_precision_scale(value: Decimal) -> tuple[int, int]:
 
     Decimal("123.45") -> (5, 2); Decimal("1E+3") -> (4, 0); Decimal("0.001")
     -> (3, 3). A positive exponent folds into the precision, since a SQL or
-    Arrow DECIMAL has no negative scale here.
+    Arrow DECIMAL has no negative scale here. A zero's positive exponent adds
+    no digits: Decimal("0E+80"), which ``Decimal(0) * Decimal("1E+80")``
+    yields, is still one digit, so it gives (1, 0).
     """
     _, digits, exponent = value.as_tuple()
     assert isinstance(exponent, int)  # only NaN and Infinity have a str exponent
     scale = max(-exponent, 0)
-    precision = max(len(digits) + max(exponent, 0), scale, 1)
+    integer_zeros = 0 if value.is_zero() else max(exponent, 0)
+    precision = max(len(digits) + integer_zeros, scale, 1)
     return precision, scale
 
 
