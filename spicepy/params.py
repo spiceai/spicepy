@@ -111,6 +111,8 @@ def _normalize(value: Any) -> tuple[Any, pa.DataType]:
         return value, pa.timestamp(value.unit)
     if isinstance(value, pd.Timedelta):
         return value, pa.duration(value.unit)
+    if isinstance(value, Decimal):
+        value = _without_zero_exponent(value)
     return value, _infer_python_type(value)
 
 
@@ -211,6 +213,20 @@ def _infer_python_type(value: Any) -> pa.DataType:
         return pa.duration("us")
 
     raise TypeError(f"Unsupported parameter type: {type(value).__name__}")
+
+
+def _without_zero_exponent(value: Decimal) -> Decimal:
+    """Return a zero that carries a positive exponent as a plain zero.
+
+    Arrow counts that exponent as digits ("0E+80" as 81) and rejects the
+    value, though it is the same zero.
+    """
+    if not value.is_zero():
+        return value
+    exponent = value.as_tuple().exponent
+    if isinstance(exponent, int) and exponent > 0:
+        return Decimal(0).copy_sign(value)
+    return value
 
 
 def _decimal_type(value: Decimal) -> pa.DataType:
