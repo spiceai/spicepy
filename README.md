@@ -56,7 +56,7 @@ client = Client(
 
 - **api_key** (str, optional): API key for authenticated endpoints. Falls back to the `SPICE_API_KEY` environment variable.
 - **flight_url** (str, optional): Arrow Flight endpoint. Defaults to `grpc://localhost:50051`. For Spice.ai Cloud, use the region-specific hostname `grpc+tls://<region>-prod-aws-flight.spiceai.io`.
-- **http_url** (str, optional): HTTP endpoint for control-plane operations (e.g. `refresh_dataset`). Defaults to `http://localhost:8090`. For Spice.ai Cloud, use `https://<region>-prod-aws-data.spiceai.io`.
+- **http_url** (str, optional): HTTP endpoint for control-plane operations (e.g. `refresh_dataset`). Defaults to `http://localhost:8090`. For Spice.ai Cloud, use `https://<region>-prod-aws-data.spiceai.io`. A trailing slash is ignored.
 - **tls_root_cert** (Path or str, optional): Path to a PEM CA certificate that signed the runtime's certificate. Used to verify the server on every transport: Flight queries, parameterized (ADBC) queries, and HTTP calls such as `refresh_dataset`, `is_ready`, `runtime_status`, and `search`. Omit to use the default trust store (`certifi` for HTTP, the system roots for Flight).
 - **tls_client_certificate** (Path or str, optional): Path to a PEM-encoded client certificate for mTLS. Must be provided together with `tls_client_key`.
 - **tls_client_key** (Path or str, optional): Path to a PEM-encoded client private key for mTLS. Must be provided together with `tls_client_certificate`.
