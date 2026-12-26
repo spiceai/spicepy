@@ -85,6 +85,10 @@ class TestQuoteLiteral:
             ("1E+3", "CAST('1000' AS DECIMAL(4, 0))"),
             ("1.234E-7", "CAST('0.0000001234' AS DECIMAL(10, 10))"),
             ("9" * 39, f"CAST('{'9' * 39}' AS DECIMAL(39, 0))"),
+            # A zero's exponent adds no digits: 0 * 1E+80 is still one digit.
+            ("0E+3", "CAST('0' AS DECIMAL(1, 0))"),
+            ("0E+80", "CAST('0' AS DECIMAL(1, 0))"),
+            ("-0E+80", "CAST('-0' AS DECIMAL(1, 0))"),
         ],
     )
     def test_decimal_keeps_exact_digits(self, value: str, expected: str) -> None:
