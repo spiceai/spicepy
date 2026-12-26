@@ -7,6 +7,7 @@ produce the expected SQL but don't actually run any query.
 from __future__ import annotations
 
 import sqlite3
+from typing import Any
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -225,6 +226,70 @@ class TestSortDistinct:
         df.sort("fare").select("city").select("city").limit(1)
         df.sort("fare").filter(col("fare") > 1).with_column("one", lit(1))
         client.sql.assert_not_called()
+
+    def test_aggregate_select_after_sort_carries_no_sort_key(
+        self, df: SpiceDataFrame
+    ) -> None:
+        """A sort key beside an aggregate is a column outside the GROUP BY."""
+        ordered = df.sort("fare")
+        assert ordered.select(F.max(col("fare")).alias("m")).to_sql() == (
+            'SELECT MAX("fare") AS "m" FROM '
+            '(SELECT * FROM (SELECT * FROM "trips") ORDER BY "fare")'
+        )
+        assert ordered.select(F.max(col("fare"))).to_sql() == (
+            ordered.aggregate(F.max(col("fare"))).to_sql()
+        )
+        nested = ordered.select("fare").select((F.sum(col("fare")) + 1).alias("s"))
+        assert "__spice_sort_0" in ordered.select("fare").to_sql()
+        assert nested.to_sql().startswith('SELECT (SUM("fare") + 1) AS "s" FROM (')
+        assert "ORDER BY" not in nested.to_sql().rsplit(")", 1)[1]
+
+    @pytest.mark.parametrize(
+        "aggregate",
+        [
+            F.sum(col("fare")),
+            F.avg(col("fare")),
+            F.mean(col("fare")),
+            F.min(col("fare")),
+            F.max(col("fare")),
+            F.count(),
+            F.count_distinct(col("fare")),
+            F.stddev(col("fare")),
+            F.variance(col("fare")),
+            F.median(col("fare")),
+            F.approx_distinct(col("fare")),
+            F.array_agg(col("fare")),
+            F.stddev_pop(col("fare")),
+            F.stddev_samp(col("fare")),
+            F.var_pop(col("fare")),
+            F.var_samp(col("fare")),
+            F.approx_median(col("fare")),
+            F.approx_percentile_cont(col("fare"), 0.5),
+            F.corr(col("fare"), col("tip")),
+            F.covar_pop(col("fare"), col("tip")),
+            F.covar_samp(col("fare"), col("tip")),
+            F.string_agg(col("city"), ","),
+            F.bool_and(col("paid")),
+            F.bool_or(col("paid")),
+            F.bit_and(col("fare")),
+            F.bit_or(col("fare")),
+            F.bit_xor(col("fare")),
+            F.count().filter(col("fare") > 1),
+            F.round(F.avg(col("fare")), 2),
+            F.case().when(F.max(col("fare")) > 1, 1).otherwise(0),
+        ],
+    )
+    def test_every_aggregate_select_after_sort_carries_no_sort_key(
+        self, df: SpiceDataFrame, aggregate: Any
+    ) -> None:
+        sql = df.sort("fare").select(aggregate.alias("x")).to_sql()
+        assert "__spice_sort_0" not in sql
+
+    def test_window_select_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        """A window function returns one row per input row, so order matters."""
+        running = F.sum(col("fare")).over(order_by=[col("fare")]).alias("running")
+        sql = df.sort("fare").select("city", running).to_sql()
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
 
     def test_distinct_after_sort_is_unordered(self, df: SpiceDataFrame) -> None:
         distinct = df.sort("fare").distinct()

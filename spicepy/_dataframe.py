@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._expr import Expr, _SortExpr
+from ._expr import Expr, _has_aggregate, _SortExpr
 from ._expr import col as _col_builder
 from ._sql import quote_ident, quote_literal
 
@@ -156,7 +156,13 @@ class SpiceDataFrame:
     def select(self, *exprs: Expr | str) -> SpiceDataFrame:
         if not exprs:
             raise ValueError("select() requires at least one expression")
-        return self._project(", ".join(_as_expr(e).to_sql() for e in exprs))
+        columns = [_as_expr(e) for e in exprs]
+        items = ", ".join(c.to_sql() for c in columns)
+        if any(_has_aggregate(c) for c in columns):
+            # An aggregate has no row order to keep, and a carried sort key
+            # is not a grouping column.
+            return self._wrap(f"SELECT {items} FROM {self._from()}")
+        return self._project(items)
 
     def with_column(self, name: str, expr: Expr | str) -> SpiceDataFrame:
         return self._append(f"{_as_expr(expr).to_sql()} AS {quote_ident(name)}")
