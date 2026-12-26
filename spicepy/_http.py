@@ -138,6 +138,24 @@ class _Retry(Retry):
         return super().increment(method, url, response, error, _pool, _stacktrace)
 
 
+READY_PATH = "/v1/ready"
+
+# https://support.cloudflare.com/hc/en-us/articles/115003011431-Troubleshooting-Cloudflare-5XX-errors
+_RETRY_STATUSES = frozenset(
+    {429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 526, 527}
+)
+
+
+def _retry(statuses: frozenset[int]) -> _Retry:
+    return _Retry(
+        total=5,
+        backoff_factor=2,
+        # Only retry 500s on GET so we don't unintentionally mutate data
+        allowed_methods=["GET"],
+        status_forcelist=statuses,
+    )
+
+
 HttpMethod = Literal["GET", "POST", "PUT", "HEAD", "DELETE"]
 
 
@@ -187,7 +205,7 @@ class HttpRequests:
         tls_client_key: str | Path | None = None,
         tls_root_cert: str | Path | None = None,
     ) -> None:
-        self.session = self._create_session(headers)
+        self.session = self._create_session(headers, base_url)
 
         # Verify the runtime against the caller's CA when one is given, else
         # against the default bundle (certifi, or REQUESTS_CA_BUNDLE). Passed on
@@ -388,35 +406,16 @@ class HttpRequests:
             raise SpiceAIError(f"{method} is not a valid HTTP operation")
         return _call
 
-    def _create_session(self, headers: dict[str, str]) -> Session:
+    def _create_session(self, headers: dict[str, str], base_url: str) -> Session:
         sess = Session()
         sess.headers = headers  # type: ignore[assignment]
-        sess.mount(
-            "https://",
-            HTTPAdapter(
-                max_retries=_Retry(
-                    total=5,
-                    backoff_factor=2,
-                    # Only retry 500s on GET so we don't unintentionally mutate data
-                    allowed_methods=["GET"],
-                    # https://support.cloudflare.com/hc/en-us/articles/115003011431-Troubleshooting-Cloudflare-5XX-errors
-                    status_forcelist=[
-                        429,
-                        500,
-                        502,
-                        503,
-                        504,
-                        520,
-                        521,
-                        522,
-                        523,
-                        524,
-                        526,
-                        527,
-                    ],
-                )
-            ),
-        )
+        sess.mount("https://", HTTPAdapter(max_retries=_retry(_RETRY_STATUSES)))
+        if base_url.lower().startswith("https://"):
+            # 503 from /v1/ready is the answer "not ready", not a failure to retry.
+            sess.mount(
+                f"{base_url.rstrip('/')}{READY_PATH}",
+                HTTPAdapter(max_retries=_retry(_RETRY_STATUSES - {503})),
+            )
         return sess
 
 
