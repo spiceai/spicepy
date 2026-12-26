@@ -171,8 +171,12 @@ class TestHttpRequestsInit:
         http.send_request_raw("GET", "/v1/ready")
         http.post_raw("/v1/search", {"text": "fox"})
 
-        assert mock_session.get.call_args_list[0].kwargs["url"] == f"{expected}/v1/status"
-        assert mock_session.get.call_args_list[1].kwargs["url"] == f"{expected}/v1/ready"
+        assert (
+            mock_session.get.call_args_list[0].kwargs["url"] == f"{expected}/v1/status"
+        )
+        assert (
+            mock_session.get.call_args_list[1].kwargs["url"] == f"{expected}/v1/ready"
+        )
         assert mock_session.post.call_args.kwargs["url"] == f"{expected}/v1/search"
 
     @patch("spicepy._http.Session")
