@@ -143,6 +143,103 @@ class TestSortDistinct:
         sql = df.sort(col("fare").desc(), "city").to_sql()
         assert 'ORDER BY "fare" DESC NULLS FIRST, "city"' in sql
 
+    def test_select_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        """The ORDER BY must stay at the top level, or the planner drops it."""
+        assert df.sort(col("fare").desc()).select("city").to_sql() == (
+            'SELECT "city" FROM (SELECT *, "fare" AS "__spice_sort_0" '
+            'FROM (SELECT * FROM "trips")) '
+            'ORDER BY "__spice_sort_0" DESC NULLS FIRST'
+        )
+
+    def test_top_n_after_sort_and_select(self, df: SpiceDataFrame) -> None:
+        sql = df.sort(col("fare").desc(), "city").select("city").limit(5).to_sql()
+        assert sql == (
+            'SELECT "city" FROM (SELECT *, "fare" AS "__spice_sort_0", '
+            '"city" AS "__spice_sort_1" FROM (SELECT * FROM "trips")) '
+            'ORDER BY "__spice_sort_0" DESC NULLS FIRST, "__spice_sort_1" LIMIT 5'
+        )
+
+    def test_sort_key_is_not_read_from_a_selected_alias(
+        self, df: SpiceDataFrame
+    ) -> None:
+        """``ORDER BY "fare"`` beside the projection would sort by the alias."""
+        sql = df.sort("fare").select((-col("fare")).alias("fare")).to_sql()
+        assert sql.startswith('SELECT (- "fare") AS "fare" FROM (SELECT *, "fare" AS')
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
+
+    def test_filter_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        assert df.sort("fare").filter(col("fare") > 10).to_sql() == (
+            'SELECT * FROM (SELECT * FROM (SELECT * FROM "trips") '
+            'WHERE ("fare" > 10)) ORDER BY "fare"'
+        )
+
+    def test_with_column_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        assert df.sort("fare").with_column("one", lit(1)).to_sql() == (
+            'SELECT * FROM (SELECT *, 1 AS "one" FROM (SELECT * FROM "trips")) '
+            'ORDER BY "fare"'
+        )
+        assert df.sort("fare").with_columns(one=lit(1)).to_sql() == (
+            df.sort("fare").with_column("one", lit(1)).to_sql()
+        )
+
+    def test_drop_rename_cast_after_sort_keep_the_order(
+        self, df: SpiceDataFrame, client: MagicMock
+    ) -> None:
+        mock_schema(client, "fare", "city")
+        ordered = df.sort("fare")
+        source = (
+            '(SELECT *, "fare" AS "__spice_sort_0" FROM (SELECT * FROM "trips")) '
+            'ORDER BY "__spice_sort_0"'
+        )
+        assert ordered.drop("fare").to_sql() == f'SELECT "city" FROM {source}'
+        assert ordered.rename({"fare": "price"}).to_sql() == (
+            f'SELECT "fare" AS "price", "city" FROM {source}'
+        )
+        assert ordered.cast({"fare": pa.string()}).to_sql() == (
+            f'SELECT CAST("fare" AS VARCHAR) AS "fare", "city" FROM {source}'
+        )
+
+    def test_operations_chain_after_sort_and_select(
+        self, df: SpiceDataFrame, client: MagicMock
+    ) -> None:
+        mock_schema(client, "city")
+        picked = df.sort("fare").select("city")
+        carried = (
+            'SELECT "city", "__spice_sort_0" FROM (SELECT *, "fare" AS '
+            '"__spice_sort_0" FROM (SELECT * FROM "trips"))'
+        )
+        assert picked.filter(col("city") == "NYC").limit(3).to_sql() == (
+            f'SELECT "city" FROM (SELECT * FROM ({carried}) '
+            'WHERE ("city" = \'NYC\')) ORDER BY "__spice_sort_0" LIMIT 3'
+        )
+        assert picked.with_column("one", lit(1)).to_sql() == (
+            f'SELECT "city", 1 AS "one" FROM ({carried}) ORDER BY "__spice_sort_0"'
+        )
+        assert picked.select(col("city").alias("c")).to_sql() == (
+            f'SELECT "city" AS "c" FROM ({carried}) ORDER BY "__spice_sort_0"'
+        )
+
+    def test_select_after_sort_does_not_probe_the_schema(
+        self, df: SpiceDataFrame, client: MagicMock
+    ) -> None:
+        df.sort("fare").select("city").select("city").limit(1)
+        df.sort("fare").filter(col("fare") > 1).with_column("one", lit(1))
+        client.sql.assert_not_called()
+
+    def test_distinct_after_sort_is_unordered(self, df: SpiceDataFrame) -> None:
+        distinct = df.sort("fare").distinct()
+        assert distinct.to_sql() == (
+            'SELECT DISTINCT * FROM (SELECT * FROM (SELECT * FROM "trips") '
+            'ORDER BY "fare")'
+        )
+        assert distinct.limit(2).to_sql() == (
+            f"SELECT * FROM ({distinct.to_sql()}) LIMIT 2"
+        )
+
+    def test_sort_after_sort_replaces_the_order(self, df: SpiceDataFrame) -> None:
+        sql = df.sort("fare").select("city").sort("city").limit(1).to_sql()
+        assert sql.endswith(') ORDER BY "__spice_sort_0") ORDER BY "city" LIMIT 1')
+
     def test_sort_requires_args(self, df: SpiceDataFrame) -> None:
         with pytest.raises(ValueError, match="at least one"):
             df.sort()
