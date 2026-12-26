@@ -371,10 +371,15 @@ class _SpiceFlight:
                 connect_kwargs["cert_chain"] = f.read()
             with open(key_path, "rb") as f:
                 connect_kwargs["private_key"] = f.read()
-        self._flight_client = flight.connect(grpc, **connect_kwargs)
-        self._api_key = api_key
         # Kept so re-authentication doesn't drop the caller's user agent.
         self._user_agent_header = _SpiceFlight._user_agent(user_agent)
+        # gRPC drops a user-agent call header and sends its own, so the user
+        # agent reaches the server only as a channel option.
+        connect_kwargs["generic_options"] = [
+            ("grpc.primary_user_agent", self._user_agent_header[1].decode())
+        ]
+        self._flight_client = flight.connect(grpc, **connect_kwargs)
+        self._api_key = api_key
         self._bearer_auth = _use_bearer_auth(api_key, grpc)
         self.headers = [self._user_agent_header]
         self._flight_options = flight.FlightCallOptions(
