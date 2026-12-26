@@ -285,6 +285,15 @@ class TestSortDistinct:
         sql = df.sort("fare").select(aggregate.alias("x")).to_sql()
         assert "__spice_sort_0" not in sql
 
+    def test_select_accepts_an_expression_as_deep_as_to_sql_does(
+        self, df: SpiceDataFrame
+    ) -> None:
+        predicate = col("fare") == 0
+        for i in range(1, 600):
+            predicate = predicate | (col("fare") == i)
+        sql = df.sort("fare").select(predicate.alias("p")).to_sql()
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
+
     def test_window_select_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
         """A window function returns one row per input row, so order matters."""
         running = F.sum(col("fare")).over(order_by=[col("fare")]).alias("running")

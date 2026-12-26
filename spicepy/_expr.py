@@ -551,18 +551,22 @@ _AGGREGATES = frozenset(
 )
 
 
-def _has_aggregate(node: object) -> bool:
+def _has_aggregate(expr: Expr) -> bool:
     """Whether an expression calls an aggregate function outside a window."""
-    if isinstance(node, (list, tuple)):
-        return any(_has_aggregate(n) for n in node)
-    if not isinstance(node, Expr) or isinstance(node, _Window):
-        return False
-    if isinstance(node, _Func) and node.name.upper() in _AGGREGATES:
-        return True
-    return any(
-        _has_aggregate(getattr(node, slot))
-        for slot in getattr(type(node), "__slots__", ())
-    )
+    # An explicit stack: a long chain of operators nests deeper than the
+    # interpreter's recursion limit allows a second walk beside to_sql().
+    pending: list[object] = [expr]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(node)
+        elif isinstance(node, Expr) and not isinstance(node, _Window):
+            if isinstance(node, _Func) and node.name.upper() in _AGGREGATES:
+                return True
+            pending.extend(
+                getattr(node, slot) for slot in getattr(type(node), "__slots__", ())
+            )
+    return False
 
 
 def _sort_sql(item: Expr | _SortExpr) -> str:
