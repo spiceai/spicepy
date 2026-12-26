@@ -205,7 +205,7 @@ class HttpRequests:
         if tls_client_certificate is not None and tls_client_key is not None:
             self.session.cert = (str(tls_client_certificate), str(tls_client_key))
 
-        self.base_url = base_url
+        self.base_url = base_url.rstrip("/")
 
     # pylint: disable=R0913
     # pylint: disable=R0917
