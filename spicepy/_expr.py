@@ -520,6 +520,51 @@ class _SortExpr:
         return f"{self.expr.to_sql()} {direction} {nulls}"
 
 
+_AGGREGATES = frozenset(
+    {
+        "APPROX_DISTINCT",
+        "APPROX_MEDIAN",
+        "APPROX_PERCENTILE_CONT",
+        "ARRAY_AGG",
+        "AVG",
+        "BIT_AND",
+        "BIT_OR",
+        "BIT_XOR",
+        "BOOL_AND",
+        "BOOL_OR",
+        "CORR",
+        "COUNT",
+        "COVAR_POP",
+        "COVAR_SAMP",
+        "MAX",
+        "MEDIAN",
+        "MIN",
+        "STDDEV",
+        "STDDEV_POP",
+        "STDDEV_SAMP",
+        "STRING_AGG",
+        "SUM",
+        "VAR",
+        "VAR_POP",
+        "VAR_SAMP",
+    }
+)
+
+
+def _has_aggregate(node: object) -> bool:
+    """Whether an expression calls an aggregate function outside a window."""
+    if isinstance(node, (list, tuple)):
+        return any(_has_aggregate(n) for n in node)
+    if not isinstance(node, Expr) or isinstance(node, _Window):
+        return False
+    if isinstance(node, _Func) and node.name.upper() in _AGGREGATES:
+        return True
+    return any(
+        _has_aggregate(getattr(node, slot))
+        for slot in getattr(type(node), "__slots__", ())
+    )
+
+
 def _sort_sql(item: Expr | _SortExpr) -> str:
     if isinstance(item, _SortExpr):
         return item.to_sql()
