@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._expr import Expr, _sort_sql, _SortExpr
+from ._expr import Expr, _SortExpr
 from ._expr import col as _col_builder
 from ._sql import quote_ident, quote_literal
 
@@ -40,6 +40,30 @@ _JOIN_KINDS = {
 _HTML_PREVIEW_ROWS = 10
 
 
+class _Order:
+    """What a sorted frame needs so that a later operation keeps its order.
+
+    The frame's SQL is ``SELECT <items> FROM (<source>) ORDER BY <keys>``.
+    ``items`` is ``None`` for ``*``. Otherwise ``source`` also carries the sort
+    keys as extra columns that ``items`` leaves out, and ``keys`` name them.
+    """
+
+    __slots__ = ("items", "keys", "source")
+
+    def __init__(
+        self, source: str, items: str | None, keys: list[tuple[str, str]]
+    ) -> None:
+        self.source = source
+        self.items = items
+        self.keys = keys
+
+    def to_sql(self) -> str:
+        keys = ", ".join(
+            f"{expr} {modifiers}".rstrip() for expr, modifiers in self.keys
+        )
+        return f"SELECT {self.items or '*'} FROM ({self.source}) ORDER BY {keys}"
+
+
 def _as_expr(value: Any) -> Expr:
     if isinstance(value, Expr):
         return value
@@ -51,10 +75,18 @@ def _as_expr(value: Any) -> Expr:
 class SpiceDataFrame:
     """A lazy query plan that compiles to SQL on materialization."""
 
-    def __init__(self, client: Client, sql: str, *, ordered: bool = False) -> None:
+    def __init__(
+        self,
+        client: Client,
+        sql: str,
+        *,
+        ordered: bool = False,
+        _order: _Order | None = None,
+    ) -> None:
         self._client = client
         self._sql = sql
-        self._ordered = ordered
+        self._ordered = ordered or _order is not None
+        self._order = _order
 
     # ------------------------------------------------------------------
     # SQL lineage primitives
@@ -72,6 +104,43 @@ class SpiceDataFrame:
         """
         return list(self.schema().names)
 
+    def _sorted(
+        self, source: str, items: str | None, keys: list[tuple[str, str]]
+    ) -> SpiceDataFrame:
+        order = _Order(source, items, keys)
+        return SpiceDataFrame(self._client, order.to_sql(), _order=order)
+
+    def _project(self, items: str) -> SpiceDataFrame:
+        """Project ``items`` from this frame, keeping the order of a sorted one.
+
+        A subquery's ORDER BY does not survive planning, and an ORDER BY beside
+        the new projection would read a sort key from an output column of the
+        same name. So the sort keys travel as extra columns of the source.
+        """
+        order = self._order
+        if order is None:
+            return self._wrap(f"SELECT {items} FROM {self._from()}")
+        if order.items is None:
+            keys = [
+                (quote_ident(f"__spice_sort_{i}"), modifiers)
+                for i, (_, modifiers) in enumerate(order.keys)
+            ]
+            carried = ", ".join(
+                f"{expr} AS {name}"
+                for (expr, _), (name, _) in zip(order.keys, keys, strict=True)
+            )
+            source = f"SELECT *, {carried} FROM ({order.source})"
+        else:
+            keys = order.keys
+            source = self._with_sort_keys(order)
+        return self._sorted(source, items, keys)
+
+    @staticmethod
+    def _with_sort_keys(order: _Order) -> str:
+        """SQL for a sorted frame's columns followed by its carried sort keys."""
+        names = ", ".join(name for name, _ in order.keys)
+        return f"SELECT {order.items}, {names} FROM ({order.source})"
+
     def _from(self) -> str:
         """Return ``(<inner_sql>)`` for use as a FROM source."""
         return f"({self._sql})"
@@ -87,14 +156,10 @@ class SpiceDataFrame:
     def select(self, *exprs: Expr | str) -> SpiceDataFrame:
         if not exprs:
             raise ValueError("select() requires at least one expression")
-        items = ", ".join(_as_expr(e).to_sql() for e in exprs)
-        return self._wrap(f"SELECT {items} FROM {self._from()}")
+        return self._project(", ".join(_as_expr(e).to_sql() for e in exprs))
 
     def with_column(self, name: str, expr: Expr | str) -> SpiceDataFrame:
-        rendered = _as_expr(expr).to_sql()
-        return self._wrap(
-            f"SELECT *, {rendered} AS {quote_ident(name)} FROM {self._from()}"
-        )
+        return self._append(f"{_as_expr(expr).to_sql()} AS {quote_ident(name)}")
 
     def with_columns(self, **named: Expr | str) -> SpiceDataFrame:
         if not named:
@@ -102,7 +167,18 @@ class SpiceDataFrame:
         parts = [
             f"{_as_expr(e).to_sql()} AS {quote_ident(n)}" for n, e in named.items()
         ]
-        return self._wrap(f"SELECT *, {', '.join(parts)} FROM {self._from()}")
+        return self._append(", ".join(parts))
+
+    def _append(self, items: str) -> SpiceDataFrame:
+        order = self._order
+        if order is None:
+            return self._wrap(f"SELECT *, {items} FROM {self._from()}")
+        if order.items is None:
+            return self._sorted(
+                f"SELECT *, {items} FROM ({order.source})", None, order.keys
+            )
+        columns = ", ".join(quote_ident(c) for c in self._column_names())
+        return self._project(f"{columns}, {items}")
 
     def drop(self, *columns: str) -> SpiceDataFrame:
         """Drop columns (resolves the frame's schema with a zero-row query)."""
@@ -112,8 +188,7 @@ class SpiceDataFrame:
         remaining = [c for c in self._column_names() if c not in dropped]
         if not remaining:
             raise ValueError("drop() would remove every column")
-        rendered = ", ".join(quote_ident(c) for c in remaining)
-        return self._wrap(f"SELECT {rendered} FROM {self._from()}")
+        return self._project(", ".join(quote_ident(c) for c in remaining))
 
     def rename(self, mapping: dict[str, str]) -> SpiceDataFrame:
         """Rename columns (resolves the frame's schema with a zero-row query)."""
@@ -127,7 +202,7 @@ class SpiceDataFrame:
             )
             for c in self._column_names()
         ]
-        return self._wrap(f"SELECT {', '.join(parts)} FROM {self._from()}")
+        return self._project(", ".join(parts))
 
     def cast(self, mapping: dict[str, Any]) -> SpiceDataFrame:
         """Cast columns in place (resolves the frame's schema with a zero-row query)."""
@@ -142,14 +217,26 @@ class SpiceDataFrame:
             )
             for c in self._column_names()
         ]
-        return self._wrap(f"SELECT {', '.join(parts)} FROM {self._from()}")
+        return self._project(", ".join(parts))
 
     # ------------------------------------------------------------------
     # Filter / slice
     # ------------------------------------------------------------------
 
     def filter(self, predicate: Expr) -> SpiceDataFrame:
-        return self._wrap(f"SELECT * FROM {self._from()} WHERE {predicate.to_sql()}")
+        order = self._order
+        if order is None:
+            return self._wrap(
+                f"SELECT * FROM {self._from()} WHERE {predicate.to_sql()}"
+            )
+        if order.items is None:
+            source, items = order.source, None
+        else:
+            source = self._with_sort_keys(order)
+            items = ", ".join(quote_ident(c) for c in self._column_names())
+        return self._sorted(
+            f"SELECT * FROM ({source}) WHERE {predicate.to_sql()}", items, order.keys
+        )
 
     where = filter
 
@@ -182,17 +269,24 @@ class SpiceDataFrame:
     # ------------------------------------------------------------------
 
     def sort(self, *exprs: Expr | _SortExpr | str) -> SpiceDataFrame:
+        """Sort the rows.
+
+        The order holds through ``limit``, ``filter``, ``select``,
+        ``with_column(s)``, ``drop``, ``rename`` and ``cast``. Any other
+        operation, such as ``distinct``, a join or an aggregate, returns rows
+        in no set order, so sort again after it.
+        """
         if not exprs:
             raise ValueError("sort() requires at least one key")
-        parts = []
+        keys = []
         for e in exprs:
             if isinstance(e, _SortExpr):
-                parts.append(e.to_sql())
+                direction = "ASC" if e.ascending else "DESC"
+                nulls = "NULLS FIRST" if e.nulls_first else "NULLS LAST"
+                keys.append((e.expr.to_sql(), f"{direction} {nulls}"))
             else:
-                parts.append(_sort_sql(_as_expr(e)))
-        return self._wrap(
-            f"SELECT * FROM {self._from()} ORDER BY {', '.join(parts)}", ordered=True
-        )
+                keys.append((_as_expr(e).to_sql(), ""))
+        return self._sorted(self._sql, None, keys)
 
     order_by = sort
 
