@@ -6,7 +6,7 @@ import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
-from requests import Response
+from requests import Response, Session
 
 from spicepy._http import HttpRequests, RefreshOpts, timedelta_to_duration_str
 from spicepy.config import SPICE_USER_AGENT
@@ -614,3 +614,58 @@ class TestHttpRequestsRetryConfiguration:
 
         # Verify mount was called for https://
         mock_session.mount.assert_called()
+
+
+class TestReadinessOverHttps:
+    """``GET /v1/ready`` answers 503 for "not ready". Over HTTPS that answer was
+    retried like a failure for about a minute, then raised ``RetryError``."""
+
+    @staticmethod
+    def _retried_statuses(http: HttpRequests, path: str) -> frozenset[int]:
+        adapter = http.session.get_adapter(f"https://spice:8090{path}")
+        return frozenset(adapter.max_retries.status_forcelist)
+
+    @pytest.mark.parametrize(
+        "base_url",
+        ["https://spice:8090", "HTTPS://Spice:8090", "https://spice:8090/"],
+    )
+    def test_ready_does_not_retry_503(self, base_url: str) -> None:
+        http = HttpRequests(base_url, {})
+        assert 503 not in self._retried_statuses(http, "/v1/ready")
+
+    def test_ready_still_retries_other_transient_statuses(self) -> None:
+        http = HttpRequests("https://spice:8090", {})
+        assert {429, 500, 502, 504} <= self._retried_statuses(http, "/v1/ready")
+
+    @pytest.mark.parametrize("path", ["/v1/status", "/v1/sql/active", "/v1/queries"])
+    def test_other_paths_still_retry_503(self, path: str) -> None:
+        http = HttpRequests("https://spice:8090", {})
+        assert 503 in self._retried_statuses(http, path)
+
+    def test_ready_keeps_certificate_failures_final(self) -> None:
+        http = HttpRequests("https://spice:8090", {})
+        adapter = http.session.get_adapter("https://spice:8090/v1/ready")
+        assert type(adapter.max_retries).__name__ == "_Retry"
+
+    def test_plain_http_is_unchanged(self) -> None:
+        http = HttpRequests("http://spice:8090", {})
+        adapter = http.session.get_adapter("http://spice:8090/v1/ready")
+        assert adapter.max_retries.total == 0
+
+    @pytest.mark.parametrize("headers", [{}, {"Retry-After": "1"}])
+    def test_not_ready_is_answered_by_the_first_response(
+        self, httpserver, headers: dict[str, str]
+    ) -> None:
+        """Send through the adapter an HTTPS client picks for ``/v1/ready``."""
+        httpserver.expect_request("/v1/ready").respond_with_data(
+            "not ready", status=503, headers=headers
+        )
+        http = HttpRequests("https://spice:8090", {})
+        session = Session()
+        session.mount(
+            "http://", http.session.get_adapter("https://spice:8090/v1/ready")
+        )
+        with patch("urllib3.util.retry.time.sleep"):
+            response = session.get(httpserver.url_for("/v1/ready"), timeout=10)
+        assert response.status_code == 503
+        assert len(httpserver.log) == 1
