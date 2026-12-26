@@ -652,10 +652,13 @@ class TestReadinessOverHttps:
         adapter = http.session.get_adapter("http://spice:8090/v1/ready")
         assert adapter.max_retries.total == 0
 
-    def test_not_ready_is_answered_by_the_first_response(self, httpserver) -> None:
+    @pytest.mark.parametrize("headers", [{}, {"Retry-After": "1"}])
+    def test_not_ready_is_answered_by_the_first_response(
+        self, httpserver, headers: dict[str, str]
+    ) -> None:
         """Send through the adapter an HTTPS client picks for ``/v1/ready``."""
         httpserver.expect_request("/v1/ready").respond_with_data(
-            "not ready", status=503
+            "not ready", status=503, headers=headers
         )
         http = HttpRequests("https://spice:8090", {})
         session = Session()

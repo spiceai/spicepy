@@ -146,13 +146,14 @@ _RETRY_STATUSES = frozenset(
 )
 
 
-def _retry(statuses: frozenset[int]) -> _Retry:
+def _retry(statuses: frozenset[int], respect_retry_after: bool = True) -> _Retry:
     return _Retry(
         total=5,
         backoff_factor=2,
         # Only retry 500s on GET so we don't unintentionally mutate data
         allowed_methods=["GET"],
         status_forcelist=statuses,
+        respect_retry_after_header=respect_retry_after,
     )
 
 
@@ -414,7 +415,11 @@ class HttpRequests:
             # 503 from /v1/ready is the answer "not ready", not a failure to retry.
             sess.mount(
                 f"{base_url.rstrip('/')}{READY_PATH}",
-                HTTPAdapter(max_retries=_retry(_RETRY_STATUSES - {503})),
+                HTTPAdapter(
+                    max_retries=_retry(
+                        _RETRY_STATUSES - {503}, respect_retry_after=False
+                    )
+                ),
             )
         return sess
 
