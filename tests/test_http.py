@@ -148,6 +148,33 @@ class TestHttpRequestsInit:
         http = HttpRequests("http://example.com", {"X-API-Key": "test"})
         assert http.base_url == "http://example.com"
 
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "http://example.com/",
+            "http://example.com//",
+            "http://example.com/spice/",
+        ],
+    )
+    @patch("spicepy._http.Session")
+    def test_trailing_slash_does_not_double_the_path_separator(
+        self, mock_session_class: MagicMock, base_url: str
+    ) -> None:
+        """A base URL that ends in a slash reaches the same routes as one without."""
+        mock_session = MagicMock()
+        mock_session.headers = {}
+        mock_session_class.return_value = mock_session
+        expected = base_url.rstrip("/")
+
+        http = HttpRequests(base_url, {})
+        http.send_request("GET", "/v1/status")
+        http.send_request_raw("GET", "/v1/ready")
+        http.post_raw("/v1/search", {"text": "fox"})
+
+        assert mock_session.get.call_args_list[0].kwargs["url"] == f"{expected}/v1/status"
+        assert mock_session.get.call_args_list[1].kwargs["url"] == f"{expected}/v1/ready"
+        assert mock_session.post.call_args.kwargs["url"] == f"{expected}/v1/search"
+
     @patch("spicepy._http.Session")
     def test_init_sets_headers(self, mock_session_class: MagicMock) -> None:
         """Test HttpRequests initialization sets headers."""
