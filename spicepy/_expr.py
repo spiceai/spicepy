@@ -121,10 +121,14 @@ class Expr:
     # --- set membership ---
 
     def in_(self, values: list[Any]) -> Expr:
+        """Whether this expression equals any of ``values``.
+
+        Each value is a Python literal or an :class:`Expr`, such as a column,
+        a function call or ``lit(...)``.
+        """
         if not values:
             return _Raw("FALSE")
-        rendered = ", ".join(quote_literal(v) for v in values)
-        return _Postfix(self, f"IN ({rendered})")
+        return _In(self, [_coerce(v) for v in values])
 
     def between(self, lo: Any, hi: Any) -> Expr:
         return _Between(self, _coerce(lo), _coerce(hi))
@@ -291,6 +295,18 @@ class _Postfix(Expr):
 
     def to_sql(self) -> str:
         return f"({self.inner.to_sql()} {self.suffix})"
+
+
+class _In(Expr):
+    __slots__ = ("inner", "values")
+
+    def __init__(self, inner: Expr, values: list[Expr]) -> None:
+        self.inner = inner
+        self.values = values
+
+    def to_sql(self) -> str:
+        rendered = ", ".join(value.to_sql() for value in self.values)
+        return f"({self.inner.to_sql()} IN ({rendered}))"
 
 
 class _Between(Expr):
