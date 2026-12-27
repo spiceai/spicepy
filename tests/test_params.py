@@ -86,6 +86,10 @@ class TestInferArrowType:
             ("1E+30", pa.decimal128(31, 0)),
             ("12345678901234567890123456789012", pa.decimal128(32, 0)),
             ("1" * 39, pa.decimal256(39, 0)),
+            # A zero's exponent adds no digits: 0 * 1E+80 is still one digit
+            ("0E+3", pa.decimal128(1, 0)),
+            ("0E+80", pa.decimal128(1, 0)),
+            ("-0E+80", pa.decimal128(1, 0)),
         ],
     )
     def test_infer_decimal(self, value: str, expected: pa.DataType) -> None:

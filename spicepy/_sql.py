@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 from decimal import Decimal
+import math
 from typing import Any
 
 
@@ -20,20 +21,79 @@ def quote_qualified(*parts: str) -> str:
     return ".".join(quote_ident(p) for p in parts if p)
 
 
+def _quote_number(value: int | float | Decimal) -> str:
+    """Render a number, spelling NaN and infinity as DOUBLE casts."""
+    if isinstance(value, float) and not math.isfinite(value):
+        if math.isnan(value):
+            return "CAST('NaN' AS DOUBLE)"
+        return "CAST('inf' AS DOUBLE)" if value > 0 else "CAST('-inf' AS DOUBLE)"
+    if isinstance(value, Decimal):
+        return _quote_decimal(value)
+    return str(value)
+
+
+# The widest DECIMAL the runtime holds (Arrow decimal256).
+_MAX_DECIMAL_PRECISION = 76
+
+
+def decimal_precision_scale(value: Decimal) -> tuple[int, int]:
+    """Return the narrowest (precision, scale) that holds a finite ``value``.
+
+    Decimal("123.45") -> (5, 2); Decimal("1E+3") -> (4, 0); Decimal("0.001")
+    -> (3, 3). A positive exponent folds into the precision, since a SQL or
+    Arrow DECIMAL has no negative scale here. A zero's positive exponent adds
+    no digits: Decimal("0E+80"), which ``Decimal(0) * Decimal("1E+80")``
+    yields, is still one digit, so it gives (1, 0).
+    """
+    _, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)  # only NaN and Infinity have a str exponent
+    scale = max(-exponent, 0)
+    integer_zeros = 0 if value.is_zero() else max(exponent, 0)
+    precision = max(len(digits) + integer_zeros, scale, 1)
+    return precision, scale
+
+
+def _quote_decimal(value: Decimal) -> str:
+    """Render a Decimal as a DECIMAL cast that keeps every digit.
+
+    A bare ``12345678901234567.89`` parses as a DOUBLE and rounds to
+    ``12345678901234568``, so the value is cast from its exact string at the
+    narrowest precision and scale that hold it.
+    """
+    if not value.is_finite():
+        raise ValueError(
+            f"Cannot render Decimal({str(value)!r}) as a SQL literal: a SQL "
+            "DECIMAL has no NaN or infinity; pass a float for those."
+        )
+    precision, scale = decimal_precision_scale(value)
+    if precision > _MAX_DECIMAL_PRECISION:
+        raise ValueError(
+            f"Cannot render Decimal({str(value)!r}) as a SQL literal: it has "
+            f"{precision} digits and a SQL DECIMAL holds at most "
+            f"{_MAX_DECIMAL_PRECISION}."
+        )
+    return f"CAST('{value:f}' AS DECIMAL({precision}, {scale}))"
+
+
 def quote_literal(value: Any) -> str:
     """Render a Python value as a SQL literal.
 
     Supports None, bool, int, float, Decimal, str, bytes, date, datetime, time,
     list (rendered as ``MAKE_ARRAY(...)``), and dict (rendered as
     ``NAMED_STRUCT(...)``); lists and dicts render their items recursively.
+    A NaN or infinite float renders as a DOUBLE cast of its name, since SQL
+    has no bare literal for it. A Decimal renders as a DECIMAL cast of its
+    exact digits, since a bare decimal literal parses as a lossy DOUBLE.
     Raises TypeError for unsupported types — use parameterized queries instead.
+    Raises ValueError for a NaN or infinite Decimal, or one with more than 76
+    digits, which a SQL DECIMAL cannot hold.
     """
     if value is None:
         return "NULL"
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if isinstance(value, (int, float, Decimal)):
-        return str(value)
+        return _quote_number(value)
     if isinstance(value, str):
         escaped = value.replace("'", "''")
         return "'" + escaped + "'"

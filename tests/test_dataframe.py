@@ -6,6 +6,8 @@ produce the expected SQL but don't actually run any query.
 
 from __future__ import annotations
 
+import sqlite3
+from typing import Any
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -142,6 +144,176 @@ class TestSortDistinct:
         sql = df.sort(col("fare").desc(), "city").to_sql()
         assert 'ORDER BY "fare" DESC NULLS FIRST, "city"' in sql
 
+    def test_select_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        """The ORDER BY must stay at the top level, or the planner drops it."""
+        assert df.sort(col("fare").desc()).select("city").to_sql() == (
+            'SELECT "city" FROM (SELECT *, "fare" AS "__spice_sort_0" '
+            'FROM (SELECT * FROM "trips")) '
+            'ORDER BY "__spice_sort_0" DESC NULLS FIRST'
+        )
+
+    def test_top_n_after_sort_and_select(self, df: SpiceDataFrame) -> None:
+        sql = df.sort(col("fare").desc(), "city").select("city").limit(5).to_sql()
+        assert sql == (
+            'SELECT "city" FROM (SELECT *, "fare" AS "__spice_sort_0", '
+            '"city" AS "__spice_sort_1" FROM (SELECT * FROM "trips")) '
+            'ORDER BY "__spice_sort_0" DESC NULLS FIRST, "__spice_sort_1" LIMIT 5'
+        )
+
+    def test_sort_key_is_not_read_from_a_selected_alias(
+        self, df: SpiceDataFrame
+    ) -> None:
+        """``ORDER BY "fare"`` beside the projection would sort by the alias."""
+        sql = df.sort("fare").select((-col("fare")).alias("fare")).to_sql()
+        assert sql.startswith('SELECT (- "fare") AS "fare" FROM (SELECT *, "fare" AS')
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
+
+    def test_filter_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        assert df.sort("fare").filter(col("fare") > 10).to_sql() == (
+            'SELECT * FROM (SELECT * FROM (SELECT * FROM "trips") '
+            'WHERE ("fare" > 10)) ORDER BY "fare"'
+        )
+
+    def test_with_column_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        assert df.sort("fare").with_column("one", lit(1)).to_sql() == (
+            'SELECT * FROM (SELECT *, 1 AS "one" FROM (SELECT * FROM "trips")) '
+            'ORDER BY "fare"'
+        )
+        assert df.sort("fare").with_columns(one=lit(1)).to_sql() == (
+            df.sort("fare").with_column("one", lit(1)).to_sql()
+        )
+
+    def test_drop_rename_cast_after_sort_keep_the_order(
+        self, df: SpiceDataFrame, client: MagicMock
+    ) -> None:
+        mock_schema(client, "fare", "city")
+        ordered = df.sort("fare")
+        source = (
+            '(SELECT *, "fare" AS "__spice_sort_0" FROM (SELECT * FROM "trips")) '
+            'ORDER BY "__spice_sort_0"'
+        )
+        assert ordered.drop("fare").to_sql() == f'SELECT "city" FROM {source}'
+        assert ordered.rename({"fare": "price"}).to_sql() == (
+            f'SELECT "fare" AS "price", "city" FROM {source}'
+        )
+        assert ordered.cast({"fare": pa.string()}).to_sql() == (
+            f'SELECT CAST("fare" AS VARCHAR) AS "fare", "city" FROM {source}'
+        )
+
+    def test_operations_chain_after_sort_and_select(
+        self, df: SpiceDataFrame, client: MagicMock
+    ) -> None:
+        mock_schema(client, "city")
+        picked = df.sort("fare").select("city")
+        carried = (
+            'SELECT "city", "__spice_sort_0" FROM (SELECT *, "fare" AS '
+            '"__spice_sort_0" FROM (SELECT * FROM "trips"))'
+        )
+        assert picked.filter(col("city") == "NYC").limit(3).to_sql() == (
+            f'SELECT "city" FROM (SELECT * FROM ({carried}) '
+            'WHERE ("city" = \'NYC\')) ORDER BY "__spice_sort_0" LIMIT 3'
+        )
+        assert picked.with_column("one", lit(1)).to_sql() == (
+            f'SELECT "city", 1 AS "one" FROM ({carried}) ORDER BY "__spice_sort_0"'
+        )
+        assert picked.select(col("city").alias("c")).to_sql() == (
+            f'SELECT "city" AS "c" FROM ({carried}) ORDER BY "__spice_sort_0"'
+        )
+
+    def test_select_after_sort_does_not_probe_the_schema(
+        self, df: SpiceDataFrame, client: MagicMock
+    ) -> None:
+        df.sort("fare").select("city").select("city").limit(1)
+        df.sort("fare").filter(col("fare") > 1).with_column("one", lit(1))
+        client.sql.assert_not_called()
+
+    def test_aggregate_select_after_sort_carries_no_sort_key(
+        self, df: SpiceDataFrame
+    ) -> None:
+        """A sort key beside an aggregate is a column outside the GROUP BY."""
+        ordered = df.sort("fare")
+        assert ordered.select(F.max(col("fare")).alias("m")).to_sql() == (
+            'SELECT MAX("fare") AS "m" FROM '
+            '(SELECT * FROM (SELECT * FROM "trips") ORDER BY "fare")'
+        )
+        assert ordered.select(F.max(col("fare"))).to_sql() == (
+            ordered.aggregate(F.max(col("fare"))).to_sql()
+        )
+        nested = ordered.select("fare").select((F.sum(col("fare")) + 1).alias("s"))
+        assert "__spice_sort_0" in ordered.select("fare").to_sql()
+        assert nested.to_sql().startswith('SELECT (SUM("fare") + 1) AS "s" FROM (')
+        assert "ORDER BY" not in nested.to_sql().rsplit(")", 1)[1]
+
+    @pytest.mark.parametrize(
+        "aggregate",
+        [
+            F.sum(col("fare")),
+            F.avg(col("fare")),
+            F.mean(col("fare")),
+            F.min(col("fare")),
+            F.max(col("fare")),
+            F.count(),
+            F.count_distinct(col("fare")),
+            F.stddev(col("fare")),
+            F.variance(col("fare")),
+            F.median(col("fare")),
+            F.approx_distinct(col("fare")),
+            F.array_agg(col("fare")),
+            F.stddev_pop(col("fare")),
+            F.stddev_samp(col("fare")),
+            F.var_pop(col("fare")),
+            F.var_samp(col("fare")),
+            F.approx_median(col("fare")),
+            F.approx_percentile_cont(col("fare"), 0.5),
+            F.corr(col("fare"), col("tip")),
+            F.covar_pop(col("fare"), col("tip")),
+            F.covar_samp(col("fare"), col("tip")),
+            F.string_agg(col("city"), ","),
+            F.bool_and(col("paid")),
+            F.bool_or(col("paid")),
+            F.bit_and(col("fare")),
+            F.bit_or(col("fare")),
+            F.bit_xor(col("fare")),
+            F.count().filter(col("fare") > 1),
+            F.round(F.avg(col("fare")), 2),
+            F.case().when(F.max(col("fare")) > 1, 1).otherwise(0),
+        ],
+    )
+    def test_every_aggregate_select_after_sort_carries_no_sort_key(
+        self, df: SpiceDataFrame, aggregate: Any
+    ) -> None:
+        sql = df.sort("fare").select(aggregate.alias("x")).to_sql()
+        assert "__spice_sort_0" not in sql
+
+    def test_select_accepts_an_expression_as_deep_as_to_sql_does(
+        self, df: SpiceDataFrame
+    ) -> None:
+        predicate = col("fare") == 0
+        for i in range(1, 600):
+            predicate = predicate | (col("fare") == i)
+        sql = df.sort("fare").select(predicate.alias("p")).to_sql()
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
+
+    def test_window_select_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        """A window function returns one row per input row, so order matters."""
+        running = F.sum(col("fare")).over(order_by=[col("fare")]).alias("running")
+        sql = df.sort("fare").select("city", running).to_sql()
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
+
+    def test_distinct_after_sort_is_unordered(self, df: SpiceDataFrame) -> None:
+        distinct = df.sort("fare").distinct()
+        assert distinct.to_sql() == (
+            'SELECT DISTINCT * FROM (SELECT * FROM (SELECT * FROM "trips") '
+            'ORDER BY "fare")'
+        )
+        assert distinct.limit(2).to_sql() == (
+            f"SELECT * FROM ({distinct.to_sql()}) LIMIT 2"
+        )
+
+    def test_sort_after_sort_replaces_the_order(self, df: SpiceDataFrame) -> None:
+        sql = df.sort("fare").select("city").sort("city").limit(1).to_sql()
+        assert sql.endswith(') ORDER BY "__spice_sort_0") ORDER BY "city" LIMIT 1')
+
     def test_sort_requires_args(self, df: SpiceDataFrame) -> None:
         with pytest.raises(ValueError, match="at least one"):
             df.sort()
@@ -159,13 +331,14 @@ class TestSetOps:
     def test_union(self, df: SpiceDataFrame, client: MagicMock) -> None:
         other = SpiceDataFrame(client, 'SELECT * FROM "t2"')
         assert df.union(other).to_sql() == (
-            'SELECT * FROM "trips" UNION SELECT * FROM "t2"'
+            'SELECT * FROM (SELECT * FROM "trips") UNION SELECT * FROM (SELECT * FROM "t2")'
         )
 
     def test_union_all(self, df: SpiceDataFrame, client: MagicMock) -> None:
         other = SpiceDataFrame(client, 'SELECT * FROM "t2"')
         assert df.union(other, all=True).to_sql() == (
-            'SELECT * FROM "trips" UNION ALL SELECT * FROM "t2"'
+            'SELECT * FROM (SELECT * FROM "trips") '
+            'UNION ALL SELECT * FROM (SELECT * FROM "t2")'
         )
 
     def test_intersect(self, df: SpiceDataFrame, client: MagicMock) -> None:
@@ -175,6 +348,51 @@ class TestSetOps:
     def test_except(self, df: SpiceDataFrame, client: MagicMock) -> None:
         other = SpiceDataFrame(client, 'SELECT * FROM "t2"')
         assert "EXCEPT" in df.except_(other).to_sql()
+
+    # SQL evaluates UNION and EXCEPT left to right at equal precedence, so an
+    # operand that is itself a set operation must stay one operand.
+    # The generated SQL runs on stdlib sqlite3, which follows that rule too.
+    @staticmethod
+    def _rows(sql: str) -> list[int]:
+        conn = sqlite3.connect(":memory:")
+        for name, values in {"a": (1, 2, 3), "b": (1,), "c": (2,)}.items():
+            conn.execute(f"CREATE TABLE {name} (x INTEGER)")
+            conn.executemany(f"INSERT INTO {name} VALUES (?)", [(v,) for v in values])
+        return [row[0] for row in conn.execute(sql)]
+
+    @pytest.mark.parametrize(
+        ("method", "expected"),
+        [
+            ("except_", {3}),  # {1, 2, 3} - ({1} | {2})
+            ("intersect", set()),  # {1, 2, 3} & ({4} | {5})
+            ("union", {1, 2, 3}),
+        ],
+    )
+    def test_set_operand_is_one_operand(
+        self, client: MagicMock, method: str, expected: set[int]
+    ) -> None:
+        a = SpiceDataFrame(client, "SELECT x FROM a")
+        b = SpiceDataFrame(client, "SELECT x FROM b")
+        c = SpiceDataFrame(client, "SELECT x FROM c")
+        if method == "intersect":
+            b = SpiceDataFrame(client, "SELECT x + 3 AS x FROM b")
+            c = SpiceDataFrame(client, "SELECT x + 3 AS x FROM c")
+        sql = getattr(a, method)(b.union(c)).to_sql()
+        assert set(self._rows(sql)) == expected, sql
+
+    def test_union_all_keeps_left_duplicates(self, client: MagicMock) -> None:
+        a = SpiceDataFrame(client, "SELECT x FROM a UNION ALL SELECT x FROM a")
+        b = SpiceDataFrame(client, "SELECT x FROM b")
+        c = SpiceDataFrame(client, "SELECT x FROM c")
+        sql = a.union(b.union(c), all=True).to_sql()
+        # Six rows of a, then the distinct union {1, 2}: eight rows in all.
+        assert sorted(self._rows(sql)) == [1, 1, 1, 2, 2, 2, 3, 3], sql
+
+    def test_sorted_limited_operand_keeps_its_limit(self, client: MagicMock) -> None:
+        a = SpiceDataFrame(client, "SELECT x FROM a").sort("x").limit(1)
+        b = SpiceDataFrame(client, "SELECT x FROM c")
+        sql = a.union(b).to_sql()
+        assert sorted(self._rows(sql)) == [1, 2], sql
 
 
 class TestJoin:

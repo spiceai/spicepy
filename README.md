@@ -56,7 +56,7 @@ client = Client(
 
 - **api_key** (str, optional): API key for authenticated endpoints. Falls back to the `SPICE_API_KEY` environment variable.
 - **flight_url** (str, optional): Arrow Flight endpoint. Defaults to `grpc://localhost:50051`. For Spice.ai Cloud, use the region-specific hostname `grpc+tls://<region>-prod-aws-flight.spiceai.io`.
-- **http_url** (str, optional): HTTP endpoint for control-plane operations (e.g. `refresh_dataset`). Defaults to `http://localhost:8090`. For Spice.ai Cloud, use `https://<region>-prod-aws-data.spiceai.io`.
+- **http_url** (str, optional): HTTP endpoint for control-plane operations (e.g. `refresh_dataset`). Defaults to `http://localhost:8090`. For Spice.ai Cloud, use `https://<region>-prod-aws-data.spiceai.io`. A trailing slash is ignored.
 - **tls_root_cert** (Path or str, optional): Path to a PEM CA certificate that signed the runtime's certificate. Used to verify the server on every transport: Flight queries, parameterized (ADBC) queries, and HTTP calls such as `refresh_dataset`, `is_ready`, `runtime_status`, and `search`. Omit to use the default trust store (`certifi` for HTTP, the system roots for Flight).
 - **tls_client_certificate** (Path or str, optional): Path to a PEM-encoded client certificate for mTLS. Must be provided together with `tls_client_key`.
 - **tls_client_key** (Path or str, optional): Path to a PEM-encoded client private key for mTLS. Must be provided together with `tls_client_certificate`.
@@ -260,6 +260,8 @@ Entry points on `Client`:
 
 DataFrame operations include `select`, `with_column(s)`, `drop`, `rename`, `cast`, `filter`/`where`, `limit`, `head`, `sort`/`order_by`, `distinct`, `union`, `intersect`, `except_`, `join`, `cross_join`, `group_by(...).aggregate(...)`, `schema`, `explain`, `to_sql`, and the materializers `collect`/`to_arrow`/`to_pandas`/`to_polars`/`to_pylist`/`to_pydict`/`count`/`show`.
 
+A sorted frame keeps its order through `limit`, `filter`, `select`, `with_column(s)`, `drop`, `rename` and `cast`, so `df.sort(col("revenue").desc()).select("city").limit(10)` returns the ten highest-revenue rows. Other operations, such as `distinct`, joins and aggregates (`group_by(...).aggregate(...)`, or a `select` of aggregate functions such as `F.max`), return rows in no set order: sort after them.
+
 #### Expressions
 
 `Expr` is the expression type. Build one with `col(name)`, `lit(value)`, or any of the functions in `spicepy.functions`. Operators (`+ - * / % == != < <= > >= & | ~`) return new `Expr`s, so expressions compose without evaluating.
@@ -439,6 +441,29 @@ client = Client(http_url="http://127.0.0.1:8090")
 
 if not client.is_ready():
     print("runtime is not ready yet")
+```
+
+A runtime that isn't listening yet can't answer at all, so every HTTP method, `is_ready()`
+included, raises `spicepy.error.SpiceConnectionError` (a `SpiceAIError`, and also a
+`requests.exceptions.ConnectionError`) naming the URL it tried. A connection attempt that
+times out raises its subclass `spicepy.error.SpiceConnectTimeoutError`, which is also a
+`requests.exceptions.ConnectTimeout`:
+
+```python
+import time
+
+from spicepy.error import SpiceConnectionError
+
+while True:
+    try:
+        if client.is_ready():
+            break
+    except SpiceConnectionError as err:
+        print(err)
+        # Spice AI error: could not reach the Spice runtime at
+        # http://127.0.0.1:8090/v1/ready: Connection refused; check that the runtime
+        # is running and that http_url (http://127.0.0.1:8090) is its HTTP address
+    time.sleep(1)
 ```
 
 When you need to know *which* component is not ready, `runtime_status()` reports each
