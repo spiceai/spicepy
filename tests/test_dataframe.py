@@ -439,6 +439,21 @@ class TestAggregate:
         assert "GROUP BY" in sql
         assert 'SUM("fare") AS "total"' in sql
 
+    def test_group_by_aliased_key(self, client: MagicMock) -> None:
+        """GROUP BY takes the key's expression; SQL allows no alias there."""
+        trips = SpiceDataFrame(client, "SELECT * FROM trips")
+        sql = (
+            trips.group_by((col("fare") % 2).alias("parity"))
+            .aggregate(F.count().alias("n"))
+            .to_sql()
+        )
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE trips (fare INTEGER)")
+        conn.executemany("INSERT INTO trips VALUES (?)", [(1,), (2,), (3,)])
+        cursor = conn.execute(sql)
+        assert [column[0] for column in cursor.description] == ["parity", "n"]
+        assert sorted(cursor) == [(0, 1), (1, 2)]
+
     def test_global_aggregate(self, df: SpiceDataFrame) -> None:
         sql = df.aggregate(F.count().alias("n")).to_sql()
         assert "COUNT(*)" in sql
