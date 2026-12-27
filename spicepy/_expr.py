@@ -191,6 +191,17 @@ class Expr:
         return id(self)
 
 
+def _unalias(expr: Expr) -> Expr:
+    """The expression an alias names.
+
+    ``AS`` is valid only where a projection lists the expression, so every
+    other position renders what the alias wraps.
+    """
+    while isinstance(expr, _Alias):
+        expr = expr.inner
+    return expr
+
+
 def _coerce(value: object) -> Expr:
     if isinstance(value, Expr):
         return value
@@ -272,7 +283,8 @@ class _BinOp(Expr):
         self.right = right
 
     def to_sql(self) -> str:
-        return f"({self.left.to_sql()} {self.op} {self.right.to_sql()})"
+        left = _unalias(self.left).to_sql()
+        return f"({left} {self.op} {_unalias(self.right).to_sql()})"
 
 
 class _UnaryOp(Expr):
@@ -283,7 +295,7 @@ class _UnaryOp(Expr):
         self.inner = inner
 
     def to_sql(self) -> str:
-        return f"({self.op} {self.inner.to_sql()})"
+        return f"({self.op} {_unalias(self.inner).to_sql()})"
 
 
 class _Postfix(Expr):
@@ -294,7 +306,7 @@ class _Postfix(Expr):
         self.suffix = suffix
 
     def to_sql(self) -> str:
-        return f"({self.inner.to_sql()} {self.suffix})"
+        return f"({_unalias(self.inner).to_sql()} {self.suffix})"
 
 
 class _In(Expr):
@@ -305,8 +317,8 @@ class _In(Expr):
         self.values = values
 
     def to_sql(self) -> str:
-        rendered = ", ".join(value.to_sql() for value in self.values)
-        return f"({self.inner.to_sql()} IN ({rendered}))"
+        rendered = ", ".join(_unalias(value).to_sql() for value in self.values)
+        return f"({_unalias(self.inner).to_sql()} IN ({rendered}))"
 
 
 class _Between(Expr):
@@ -318,9 +330,8 @@ class _Between(Expr):
         self.hi = hi
 
     def to_sql(self) -> str:
-        return (
-            f"({self.inner.to_sql()} BETWEEN {self.lo.to_sql()} AND {self.hi.to_sql()})"
-        )
+        lo, hi = _unalias(self.lo).to_sql(), _unalias(self.hi).to_sql()
+        return f"({_unalias(self.inner).to_sql()} BETWEEN {lo} AND {hi})"
 
 
 class _Alias(Expr):
@@ -331,7 +342,7 @@ class _Alias(Expr):
         self.name = name
 
     def to_sql(self) -> str:
-        return f"{self.inner.to_sql()} AS {quote_ident(self.name)}"
+        return f"{_unalias(self.inner).to_sql()} AS {quote_ident(self.name)}"
 
 
 class _Cast(Expr):
@@ -344,7 +355,7 @@ class _Cast(Expr):
 
     def to_sql(self) -> str:
         func = "TRY_CAST" if self.is_try else "CAST"
-        return f"{func}({self.inner.to_sql()} AS {self.type_sql})"
+        return f"{func}({_unalias(self.inner).to_sql()} AS {self.type_sql})"
 
 
 class _Func(Expr):
@@ -369,10 +380,10 @@ class _Func(Expr):
         if not self.args:
             call = f"{self.name}()"
         else:
-            rendered = ", ".join(a.to_sql() for a in self.args)
+            rendered = ", ".join(_unalias(a).to_sql() for a in self.args)
             call = f"{self.name}({prefix}{rendered})"
         if self.filter_pred is not None:
-            call = f"{call} FILTER (WHERE {self.filter_pred.to_sql()})"
+            call = f"{call} FILTER (WHERE {_unalias(self.filter_pred).to_sql()})"
         return call
 
     def filter(self, predicate: Expr) -> _Func:
@@ -419,9 +430,11 @@ class _Case(Expr):
             raise ValueError("CASE expression has no WHEN clauses")
         parts = ["CASE"]
         for pred, val in self.branches:
-            parts.append(f"WHEN {pred.to_sql()} THEN {val.to_sql()}")
+            parts.append(
+                f"WHEN {_unalias(pred).to_sql()} THEN {_unalias(val).to_sql()}"
+            )
         if self.else_value is not None:
-            parts.append(f"ELSE {self.else_value.to_sql()}")
+            parts.append(f"ELSE {_unalias(self.else_value).to_sql()}")
         parts.append("END")
         return "(" + " ".join(parts) + ")"
 
@@ -445,7 +458,8 @@ class _Window(Expr):
         parts = []
         if self.partition_by:
             parts.append(
-                "PARTITION BY " + ", ".join(e.to_sql() for e in self.partition_by)
+                "PARTITION BY "
+                + ", ".join(_unalias(e).to_sql() for e in self.partition_by)
             )
         if self.order_by:
             parts.append("ORDER BY " + ", ".join(_sort_sql(e) for e in self.order_by))
@@ -533,7 +547,7 @@ class _SortExpr:
     def to_sql(self) -> str:
         direction = "ASC" if self.ascending else "DESC"
         nulls = "NULLS FIRST" if self.nulls_first else "NULLS LAST"
-        return f"{self.expr.to_sql()} {direction} {nulls}"
+        return f"{_unalias(self.expr).to_sql()} {direction} {nulls}"
 
 
 _AGGREGATES = frozenset(
@@ -588,7 +602,7 @@ def _has_aggregate(expr: Expr) -> bool:
 def _sort_sql(item: Expr | _SortExpr) -> str:
     if isinstance(item, _SortExpr):
         return item.to_sql()
-    return item.to_sql()
+    return _unalias(item).to_sql()
 
 
 # --- public builders ---

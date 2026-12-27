@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._expr import Expr, _Alias, _has_aggregate, _SortExpr
+from ._expr import Expr, _has_aggregate, _SortExpr, _unalias
 from ._expr import col as _col_builder
 from ._sql import quote_ident, quote_literal
 
@@ -165,13 +165,16 @@ class SpiceDataFrame:
         return self._project(items)
 
     def with_column(self, name: str, expr: Expr | str) -> SpiceDataFrame:
-        return self._append(f"{_as_expr(expr).to_sql()} AS {quote_ident(name)}")
+        return self._append(
+            f"{_unalias(_as_expr(expr)).to_sql()} AS {quote_ident(name)}"
+        )
 
     def with_columns(self, **named: Expr | str) -> SpiceDataFrame:
         if not named:
             return self
         parts = [
-            f"{_as_expr(e).to_sql()} AS {quote_ident(n)}" for n, e in named.items()
+            f"{_unalias(_as_expr(e)).to_sql()} AS {quote_ident(n)}"
+            for n, e in named.items()
         ]
         return self._append(", ".join(parts))
 
@@ -233,7 +236,7 @@ class SpiceDataFrame:
         order = self._order
         if order is None:
             return self._wrap(
-                f"SELECT * FROM {self._from()} WHERE {predicate.to_sql()}"
+                f"SELECT * FROM {self._from()} WHERE {_unalias(predicate).to_sql()}"
             )
         if order.items is None:
             source, items = order.source, None
@@ -241,7 +244,9 @@ class SpiceDataFrame:
             source = self._with_sort_keys(order)
             items = ", ".join(quote_ident(c) for c in self._column_names())
         return self._sorted(
-            f"SELECT * FROM ({source}) WHERE {predicate.to_sql()}", items, order.keys
+            f"SELECT * FROM ({source}) WHERE {_unalias(predicate).to_sql()}",
+            items,
+            order.keys,
         )
 
     where = filter
@@ -289,9 +294,9 @@ class SpiceDataFrame:
             if isinstance(e, _SortExpr):
                 direction = "ASC" if e.ascending else "DESC"
                 nulls = "NULLS FIRST" if e.nulls_first else "NULLS LAST"
-                keys.append((e.expr.to_sql(), f"{direction} {nulls}"))
+                keys.append((_unalias(e.expr).to_sql(), f"{direction} {nulls}"))
             else:
-                keys.append((_as_expr(e).to_sql(), ""))
+                keys.append((_unalias(_as_expr(e)).to_sql(), ""))
         return self._sorted(self._sql, None, keys)
 
     order_by = sort
@@ -392,7 +397,7 @@ class SpiceDataFrame:
                 "join requires `on`, or `left_on`/`right_on`, or how='cross'"
             )
         elif isinstance(on, Expr):
-            on_sql = f"ON {on.to_sql()}"
+            on_sql = f"ON {_unalias(on).to_sql()}"
         else:
             keys = [on] if isinstance(on, str) else list(on)
             if not keys:
@@ -427,7 +432,7 @@ class SpiceDataFrame:
         join_sql = _JOIN_KINDS[kind]
         left = f"{self._from()} {quote_ident(left_alias)}"
         right = f"{other._from()} {quote_ident(right_alias)}"
-        on_sql = "ON " + " AND ".join(p.to_sql() for p in predicates)
+        on_sql = "ON " + " AND ".join(_unalias(p).to_sql() for p in predicates)
         return self._wrap(f"SELECT * FROM {left} {join_sql} {right} {on_sql}")
 
     def cross_join(self, other: SpiceDataFrame) -> SpiceDataFrame:
@@ -603,9 +608,7 @@ class _GroupedDataFrame:
         key_sql = [k.to_sql() for k in self._keys]
         agg_sql = [a.to_sql() for a in aggs]
         projection = ", ".join(key_sql + agg_sql) if (key_sql or agg_sql) else "*"
-        group_sql = [
-            (k.inner if isinstance(k, _Alias) else k).to_sql() for k in self._keys
-        ]
+        group_sql = [_unalias(k).to_sql() for k in self._keys]
         clause = f"SELECT {projection} FROM {self._source._from()}" + (
             f" GROUP BY {', '.join(group_sql)}" if group_sql else ""
         )

@@ -706,3 +706,89 @@ class TestWriters:
 class TestRepr:
     def test_repr(self, df: SpiceDataFrame) -> None:
         assert "SELECT" in repr(df)
+
+
+class TestAliasedExpressionReuse:
+    """An aliased expression used outside a select list keeps its value only.
+
+    Each case runs the compiled SQL in SQLite and compares the rows with
+    those of the same query written by hand.
+    """
+
+    doubled = (col("fare") * 2).alias("doubled")
+
+    @pytest.fixture
+    def conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE trips (id INTEGER, fare INTEGER)")
+        conn.executemany("INSERT INTO trips VALUES (?, ?)", [(1, 5), (2, 20), (3, 8)])
+        return conn
+
+    @pytest.fixture
+    def trips(self, client: MagicMock) -> SpiceDataFrame:
+        mock_schema(client, "id", "fare")
+        return SpiceDataFrame(client, "SELECT * FROM trips")
+
+    def test_select_realiased(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        cursor = conn.execute(trips.select("id", self.doubled.alias("d2")).to_sql())
+        assert [column[0] for column in cursor.description] == ["id", "d2"]
+        assert sorted(cursor) == [(1, 10), (2, 40), (3, 16)]
+
+    def test_with_column(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        cursor = conn.execute(trips.with_column("d2", self.doubled).to_sql())
+        assert [column[0] for column in cursor.description] == ["id", "fare", "d2"]
+        assert sorted(cursor) == [(1, 5, 10), (2, 20, 40), (3, 8, 16)]
+
+    def test_with_columns(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        cursor = conn.execute(trips.with_columns(d2=self.doubled).to_sql())
+        assert [column[0] for column in cursor.description] == ["id", "fare", "d2"]
+
+    def test_filter(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        rows = conn.execute(trips.filter(self.doubled > 12).select("id").to_sql())
+        assert sorted(rows) == sorted(
+            conn.execute("SELECT id FROM trips WHERE fare * 2 > 12")
+        )
+
+    def test_filter_on_the_alias_itself(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        predicate = (col("fare") > 6).alias("costly")
+        rows = conn.execute(trips.filter(predicate).select("id").to_sql())
+        assert sorted(rows) == [(2,), (3,)]
+
+    def test_filter_after_sort(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        rows = conn.execute(trips.sort("id").filter(self.doubled > 12).to_sql())
+        assert list(rows) == [(2, 20), (3, 8)]
+
+    def test_sort(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        rows = conn.execute(trips.sort(self.doubled).select("id").to_sql())
+        assert list(rows) == [(1,), (3,), (2,)]
+        rows = conn.execute(trips.sort(self.doubled.desc()).select("id").to_sql())
+        assert list(rows) == [(2,), (3,), (1,)]
+
+    def test_aggregate_argument(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        sql = trips.aggregate(F.sum(self.doubled).alias("total")).to_sql()
+        assert list(conn.execute(sql)) == [(66,)]
+
+    def test_group_by_realiased_key(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        key = (col("fare") % 2).alias("odd").alias("parity")
+        cursor = conn.execute(
+            trips.group_by(key).aggregate(F.count().alias("n")).to_sql()
+        )
+        assert [column[0] for column in cursor.description] == ["parity", "n"]
+        assert sorted(cursor) == [(0, 2), (1, 1)]
+
+    def test_join_on(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        match = (col("id", "l") == col("id", "r")).alias("same")
+        for joined in (trips.join(trips, on=match), trips.join_on(trips, match)):
+            assert len(list(conn.execute(joined.to_sql()))) == 3
