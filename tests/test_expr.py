@@ -6,7 +6,8 @@ import pyarrow as pa
 import pytest
 
 from spicepy import WindowFrame, case, col, lit
-from spicepy._expr import _Raw
+from spicepy import functions as F
+from spicepy._expr import _has_aggregate, _Raw
 
 
 class TestColAndLit:
@@ -95,6 +96,21 @@ class TestPredicates:
 
     def test_in_empty(self) -> None:
         assert col("x").in_([]).to_sql() == "FALSE"
+
+    def test_in_literals_made_with_lit(self) -> None:
+        assert col("x").in_([lit(1), 2]).to_sql() == '("x" IN (1, 2))'
+
+    def test_in_columns_and_expressions(self) -> None:
+        expr = col("x").in_([col("y"), col("z") + 1, "a"])
+        assert expr.to_sql() == """("x" IN ("y", ("z" + 1), 'a'))"""
+
+    def test_in_function_call(self) -> None:
+        expr = col("name").in_([F.lower(col("other")), None])
+        assert expr.to_sql() == '("name" IN (LOWER("other"), NULL))'
+
+    def test_in_finds_an_aggregate_among_its_values(self) -> None:
+        assert _has_aggregate(col("x").in_([F.max(col("y"))]))
+        assert not _has_aggregate(col("x").in_([col("y"), 1]))
 
     def test_between(self) -> None:
         assert col("x").between(1, 10).to_sql() == '("x" BETWEEN 1 AND 10)'
