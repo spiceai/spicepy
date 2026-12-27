@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._expr import Expr, _has_aggregate, _SortExpr
+from ._expr import Expr, _Alias, _has_aggregate, _SortExpr
 from ._expr import col as _col_builder
 from ._sql import quote_ident, quote_literal
 
@@ -603,8 +603,11 @@ class _GroupedDataFrame:
         key_sql = [k.to_sql() for k in self._keys]
         agg_sql = [a.to_sql() for a in aggs]
         projection = ", ".join(key_sql + agg_sql) if (key_sql or agg_sql) else "*"
+        group_sql = [
+            (k.inner if isinstance(k, _Alias) else k).to_sql() for k in self._keys
+        ]
         clause = f"SELECT {projection} FROM {self._source._from()}" + (
-            f" GROUP BY {', '.join(key_sql)}" if key_sql else ""
+            f" GROUP BY {', '.join(group_sql)}" if group_sql else ""
         )
         return SpiceDataFrame(self._source._client, clause)
 
