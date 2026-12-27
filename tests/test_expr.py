@@ -183,6 +183,53 @@ class TestAliasAndCast:
         assert col("x").try_cast(pa.int32()).to_sql() == 'TRY_CAST("x" AS INT)'
 
 
+class TestAliasIsAProjectionName:
+    """``AS`` is valid only in a select list; elsewhere the alias is dropped."""
+
+    doubled = (col("fare") * 2).alias("doubled")
+
+    def test_last_alias_wins(self) -> None:
+        assert self.doubled.alias("d2").to_sql() == '("fare" * 2) AS "d2"'
+
+    def test_operand(self) -> None:
+        assert (self.doubled > 20).to_sql() == '(("fare" * 2) > 20)'
+        assert (lit(1) + self.doubled).to_sql() == '(1 + ("fare" * 2))'
+        assert (-self.doubled).to_sql() == '(- ("fare" * 2))'
+
+    def test_predicates(self) -> None:
+        assert self.doubled.is_null().to_sql() == '(("fare" * 2) IS NULL)'
+        assert self.doubled.between(1, 2).to_sql() == ('(("fare" * 2) BETWEEN 1 AND 2)')
+        assert col("fare").in_([self.doubled]).to_sql() == (
+            '("fare" IN (("fare" * 2)))'
+        )
+
+    def test_function_argument_and_filter(self) -> None:
+        total = F.sum(self.doubled).filter(self.doubled > 1).alias("total")
+        assert total.to_sql() == (
+            'SUM(("fare" * 2)) FILTER (WHERE (("fare" * 2) > 1)) AS "total"'
+        )
+
+    def test_cast(self) -> None:
+        assert self.doubled.cast(pa.int64()).to_sql() == (
+            'CAST(("fare" * 2) AS BIGINT)'
+        )
+
+    def test_case(self) -> None:
+        expr = case().when(self.doubled > 1, self.doubled).otherwise(self.doubled)
+        assert expr.to_sql() == (
+            '(CASE WHEN (("fare" * 2) > 1) THEN ("fare" * 2) ELSE ("fare" * 2) END)'
+        )
+
+    def test_sort_and_window(self) -> None:
+        assert self.doubled.desc().to_sql() == '("fare" * 2) DESC NULLS FIRST'
+        window = F.row_number().over(
+            partition_by=[self.doubled], order_by=[self.doubled]
+        )
+        assert window.to_sql() == (
+            'ROW_NUMBER() OVER (PARTITION BY ("fare" * 2) ORDER BY ("fare" * 2))'
+        )
+
+
 class TestSortQualifier:
     def test_asc(self) -> None:
         assert col("x").asc().to_sql() == '"x" ASC NULLS LAST'
