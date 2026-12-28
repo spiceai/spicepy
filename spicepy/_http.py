@@ -163,10 +163,11 @@ HttpMethod = Literal["GET", "POST", "PUT", "HEAD", "DELETE"]
 def runtime_error_detail(response: Response) -> str:
     """Return the runtime's own explanation for a failed response, if it gave one.
 
-    The runtime answers most `/v1/*` errors with a JSON object carrying a
-    ``message`` — ``{"message": "Dataset taxi_trips not found"}`` — and some with
-    a bare text body. Both say what the caller got wrong, so both are worth
-    keeping; ``requests.Response.raise_for_status`` keeps neither.
+    The runtime answers `/v1/*` errors with a JSON object carrying a
+    ``message`` — ``{"message": "Dataset taxi_trips not found"}`` — or an
+    ``error`` — ``{"error": "No data sources provided"}`` — and some with a bare
+    text body. Each says what the caller got wrong, so each is worth keeping;
+    ``requests.Response.raise_for_status`` keeps none.
     """
     try:
         payload = response.json()
@@ -174,9 +175,10 @@ def runtime_error_detail(response: Response) -> str:
         payload = None
 
     if isinstance(payload, dict):
-        message = payload.get("message")
-        if isinstance(message, str) and message.strip():
-            return message.strip()
+        for key in ("message", "error"):
+            detail = payload.get(key)
+            if isinstance(detail, str) and detail.strip():
+                return detail.strip()
 
     return (response.text or "").strip()
 
