@@ -455,7 +455,7 @@ jobs:
           pytest --cov=spicepy --cov-report=xml --cov-report=term-missing -m "unit or not (integration or cloud or slow)" --ignore=tests/test_main.py tests/
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.12'
-        uses: codecov/codecov-action@v7.1.1
+        uses: codecov/codecov-action@v7.2.0
         with:
           files: ./coverage.xml
           fail_ci_if_error: false
