@@ -125,6 +125,42 @@ def _use_bearer_auth(api_key: str | None, url: str | None) -> bool:
     return _cloud_app_id(api_key) is None or not _is_cloud_address(url)
 
 
+class _StatementBatches:
+    """Iterate an ADBC result stream, closing its statement afterwards.
+
+    The statement is closed once: when the stream is exhausted or fails, or
+    when this iterator is garbage collected, read from or not.
+    """
+
+    def __init__(self, reader: pa.RecordBatchReader, stmt: Any) -> None:
+        self._reader: pa.RecordBatchReader | None = reader
+        self._stmt = stmt
+        self._batches = iter(reader)
+
+    def __iter__(self) -> "_StatementBatches":
+        return self
+
+    def __next__(self) -> pa.RecordBatch:
+        try:
+            return next(self._batches)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        reader, stmt = self._reader, self._stmt
+        self._reader = self._stmt = None
+        if reader is None:
+            return
+        try:
+            reader.close()
+        finally:
+            stmt.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+
 def _stream_until_closed(
     reader: pa.RecordBatchReader,
     stmt: Any,
@@ -133,20 +169,11 @@ def _stream_until_closed(
 
     The ADBC statement owns the result stream, so it must stay open for as long
     as the caller is reading. It is released when the stream is exhausted, or
-    when the returned reader is closed or garbage collected.
+    when the returned reader is garbage collected.
     """
-    schema = reader.schema
-
-    def batches() -> Iterator[pa.RecordBatch]:
-        try:
-            yield from reader
-        finally:
-            try:
-                reader.close()
-            finally:
-                stmt.close()
-
-    return pa.RecordBatchReader.from_batches(schema, batches())
+    return pa.RecordBatchReader.from_batches(
+        reader.schema, _StatementBatches(reader, stmt)
+    )
 
 
 class _ADBCClient:
