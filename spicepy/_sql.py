@@ -5,7 +5,11 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from decimal import Decimal
 import math
+import re
 from typing import Any
+
+_TABLE_PART = r'"(?:[^"]|"")+"|[^".]+'
+_TABLE_NAME = re.compile(rf"(?:{_TABLE_PART})(?:\.(?:{_TABLE_PART})){{0,2}}")
 
 
 def quote_ident(name: str) -> str:
@@ -19,6 +23,21 @@ def quote_ident(name: str) -> str:
 def quote_qualified(*parts: str) -> str:
     """Quote a multi-part identifier, e.g. ("schema", "table") -> '"schema"."table"'."""
     return ".".join(quote_ident(p) for p in parts if p)
+
+
+def quote_table(name: str) -> str:
+    """Quote a table name, qualifying it as the runtime reads a dataset name.
+
+    Up to three dot-separated parts name the catalog, schema and table:
+    ``eth.recent_blocks`` -> ``"eth"."recent_blocks"``. A part written in double
+    quotes may itself hold a dot. Any other name is one identifier.
+    """
+    if not _TABLE_NAME.fullmatch(name):
+        return quote_ident(name)
+    return ".".join(
+        quote_ident(part[1:-1].replace('""', '"') if part.startswith('"') else part)
+        for part in re.findall(_TABLE_PART, name)
+    )
 
 
 def _quote_number(value: int | float | Decimal) -> str:
