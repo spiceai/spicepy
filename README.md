@@ -258,6 +258,8 @@ Entry points on `Client`:
 | `client.from_pandas(df)`   | DataFrame from a pandas DataFrame (inline VALUES)     |
 | `client.from_pydict(data)` | DataFrame from a column-oriented dict (inline VALUES) |
 
+`client.table(name)` and `client.describe(name)` accept a schema- or catalog-qualified name, such as `client.table("eth.recent_blocks")`. Write a part that itself contains a dot in double quotes: `client.table('"my.table"')`.
+
 DataFrame operations include `select`, `with_column(s)`, `drop`, `rename`, `cast`, `filter`/`where`, `limit`, `head`, `sort`/`order_by`, `distinct`, `union`, `intersect`, `except_`, `join`, `cross_join`, `group_by(...).aggregate(...)`, `schema`, `explain`, `to_sql`, and the materializers `collect`/`to_arrow`/`to_pandas`/`to_polars`/`to_pylist`/`to_pydict`/`count`/`show`.
 
 A sorted frame keeps its order through `limit`, `filter`, `select`, `with_column(s)`, `drop`, `rename` and `cast`, so `df.sort(col("revenue").desc()).select("city").limit(10)` returns the ten highest-revenue rows. Other operations, such as `distinct`, joins and aggregates (`group_by(...).aggregate(...)`, or a `select` of aggregate functions such as `F.max`), return rows in no set order: sort after them.
