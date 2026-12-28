@@ -46,6 +46,15 @@ class TestOperators:
     def test_mod(self) -> None:
         assert (col("x") % 3).to_sql() == '("x" % 3)'
 
+    def test_rmod(self) -> None:
+        assert (10 % col("x")).to_sql() == '(10 % "x")'
+
+    def test_rand(self) -> None:
+        assert (True & col("x")).to_sql() == '(TRUE AND "x")'
+
+    def test_ror(self) -> None:
+        assert (False | col("x")).to_sql() == '(FALSE OR "x")'
+
     def test_neg(self) -> None:
         assert (-col("x")).to_sql() == '(- "x")'
 
