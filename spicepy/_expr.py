@@ -96,6 +96,9 @@ class Expr:
     def __mod__(self, other: object) -> Expr:
         return _BinOp(self, "%", _coerce(other))
 
+    def __rmod__(self, other: object) -> Expr:
+        return _BinOp(_coerce(other), "%", self)
+
     def __neg__(self) -> Expr:
         return _UnaryOp("-", self)
 
@@ -104,8 +107,14 @@ class Expr:
     def __and__(self, other: object) -> Expr:
         return _BinOp(self, "AND", _coerce(other))
 
+    def __rand__(self, other: object) -> Expr:
+        return _BinOp(_coerce(other), "AND", self)
+
     def __or__(self, other: object) -> Expr:
         return _BinOp(self, "OR", _coerce(other))
+
+    def __ror__(self, other: object) -> Expr:
+        return _BinOp(_coerce(other), "OR", self)
 
     def __invert__(self) -> Expr:
         return _UnaryOp("NOT", self)
