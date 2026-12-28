@@ -899,10 +899,13 @@ class Client:
         return [r["table_name"] for r in rows]
 
     def describe(self, table: str) -> "pd.DataFrame":
-        """Return column metadata (name, type, nullability) for a table."""
-        from ._sql import quote_ident
+        """Return column metadata (name, type, nullability) for a table.
 
-        return self.query_pandas(f"DESCRIBE {quote_ident(table)}")
+        ``table`` is read as :meth:`table` reads its name.
+        """
+        from ._sql import quote_table
+
+        return self.query_pandas(f"DESCRIBE {quote_table(table)}")
 
     def get_schema(self, sql: str) -> pa.Schema:
         """Return the Arrow schema of a query without materializing rows."""
@@ -970,11 +973,16 @@ class Client:
     # ------------------------------------------------------------------
 
     def table(self, name: str) -> "SpiceDataFrame":
-        """Return a lazy DataFrame referencing ``name`` as a table."""
-        from ._dataframe import SpiceDataFrame
-        from ._sql import quote_ident
+        """Return a lazy DataFrame referencing ``name`` as a table.
 
-        return SpiceDataFrame(self, f"SELECT * FROM {quote_ident(name)}")
+        ``name`` may carry a schema and catalog (``"eth.recent_blocks"``,
+        ``"spice.public.taxi_trips"``). Write a part that itself contains a
+        dot in double quotes: ``'"my.table"'``.
+        """
+        from ._dataframe import SpiceDataFrame
+        from ._sql import quote_table
+
+        return SpiceDataFrame(self, f"SELECT * FROM {quote_table(name)}")
 
     def from_sql(self, query: str) -> "SpiceDataFrame":
         """Return a lazy DataFrame wrapping an arbitrary SQL query."""
