@@ -208,6 +208,7 @@ class HttpRequests:
         tls_client_key: str | Path | None = None,
         tls_root_cert: str | Path | None = None,
     ) -> None:
+        base_url = base_url.strip()
         self.session = self._create_session(headers, base_url)
 
         # Verify the runtime against the caller's CA when one is given, else

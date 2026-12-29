@@ -179,6 +179,38 @@ class TestHttpRequestsInit:
         )
         assert mock_session.post.call_args.kwargs["url"] == f"{expected}/v1/search"
 
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "http://example.com\n",
+            "http://example.com\r\n",
+            "http://example.com ",
+            "http://example.com\t",
+            " http://example.com",
+            "http://example.com/\n",
+            "http://example.com/spice/ \n",
+        ],
+    )
+    def test_white_space_around_the_base_url_is_ignored(self, base_url: str) -> None:
+        """A base URL read with its line break reaches the same routes as one without."""
+        expected = base_url.strip().rstrip("/")
+        sent: list[str] = []
+
+        def record(request, **_kwargs):
+            sent.append(request.url)
+            response = Response()
+            response.status_code = 200
+            response._content = b"ready"  # pylint: disable=protected-access
+            response.request = request
+            return response
+
+        http = HttpRequests(base_url, {})
+        with patch("requests.adapters.HTTPAdapter.send", side_effect=record):
+            http.send_request_raw("GET", "/v1/ready")
+            http.post_raw("/v1/search", {"text": "fox"})
+
+        assert sent == [f"{expected}/v1/ready", f"{expected}/v1/search"]
+
     @patch("spicepy._http.Session")
     def test_init_sets_headers(self, mock_session_class: MagicMock) -> None:
         """Test HttpRequests initialization sets headers."""
