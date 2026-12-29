@@ -116,7 +116,7 @@ def test_cast_of_an_aliased_column_drops_the_alias() -> None:
     assert sql == """ARROW_CAST("x", 'Timestamp(Microsecond, Some("UTC"))')"""
 
 
-@pytest.mark.parametrize("zone", ['UTC")) --', "UTC\\"])
+@pytest.mark.parametrize("zone", ['UTC")) --', "UTC\\", "UTC\n) --"])
 def test_cast_refuses_a_time_zone_that_would_end_the_type_name(zone: str) -> None:
     with pytest.raises(ValueError, match="Unsupported time zone"):
         col("x").cast(pa.timestamp("us", zone))

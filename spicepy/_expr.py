@@ -355,7 +355,8 @@ def _arrow_type_name(arrow_type: Any) -> str:
         unit = _ARROW_UNITS[arrow_type.unit]
         if arrow_type.tz is None:
             return f"Timestamp({unit}, None)"
-        if '"' in arrow_type.tz or "\\" in arrow_type.tz:
+        zone = arrow_type.tz
+        if '"' in zone or "\\" in zone or not zone.isprintable():
             raise ValueError(f"Unsupported time zone: {arrow_type.tz!r}")
         return f'Timestamp({unit}, Some("{arrow_type.tz}"))'
     if pa.types.is_time(arrow_type):
