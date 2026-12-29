@@ -206,6 +206,10 @@ job = client.query_with_params(
 )
 ```
 
+A parameter JSON cannot carry, such as `float("nan")`, `float("inf")`, a `Decimal`, a
+`datetime` or `bytes`, raises a `ValueError` or `TypeError` that names its position
+before the query is submitted. Bind those with `sql_with_params()`.
+
 `QueryJob` exposes:
 
 - **query_id** (str): The runtime-assigned job id.
