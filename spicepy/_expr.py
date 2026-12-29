@@ -41,11 +41,11 @@ class Expr:
     # --- type coercion ---
 
     def cast(self, arrow_type: Any) -> Expr:
-        return _Cast(self, _arrow_type_to_sql(arrow_type))
+        return _cast(self, arrow_type)
 
     def try_cast(self, arrow_type: Any) -> Expr:
         """Like :meth:`cast` but yields NULL instead of erroring on failure."""
-        return _Cast(self, _arrow_type_to_sql(arrow_type), is_try=True)
+        return _cast(self, arrow_type, is_try=True)
 
     # --- comparison (DSL: returns Expr, not bool — see class docstring) ---
 
@@ -240,6 +240,13 @@ _ARROW_SQL_TYPES = (
     ("is_time", "TIME"),
     ("is_timestamp", "TIMESTAMP"),
 )
+_TIMESTAMP_PRECISION = {"s": 0, "ms": 3, "us": 6}
+_ARROW_UNITS = {
+    "s": "Second",
+    "ms": "Millisecond",
+    "us": "Microsecond",
+    "ns": "Nanosecond",
+}
 
 
 def _arrow_type_to_sql(arrow_type: Any) -> str:
@@ -251,10 +258,43 @@ def _arrow_type_to_sql(arrow_type: Any) -> str:
         raise TypeError(f"Unsupported cast target: {arrow_type!r}")
     if pa.types.is_decimal(arrow_type):
         return f"DECIMAL({arrow_type.precision}, {arrow_type.scale})"
+    if pa.types.is_timestamp(arrow_type) and arrow_type.unit != "ns":
+        return f"TIMESTAMP({_TIMESTAMP_PRECISION[arrow_type.unit]})"
     for predicate, sql_type in _ARROW_SQL_TYPES:
         if getattr(pa.types, predicate)(arrow_type):
             return sql_type
     return str(arrow_type).upper()
+
+
+def _arrow_cast_type(arrow_type: Any) -> str | None:
+    """The ``arrow_cast`` name of a type no SQL type name spells, else ``None``.
+
+    https://datafusion.apache.org/user-guide/sql/scalar_functions.html#arrow-cast
+    """
+    import pyarrow as pa  # local import to keep base module light
+
+    if not isinstance(arrow_type, pa.DataType):
+        return None
+    if pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None:
+        if '"' in arrow_type.tz or "\\" in arrow_type.tz:
+            raise ValueError(f"Unsupported time zone: {arrow_type.tz!r}")
+        unit = _ARROW_UNITS[arrow_type.unit]
+        return f'Timestamp({unit}, Some("{arrow_type.tz}"))'
+    if pa.types.is_time(arrow_type) and arrow_type.unit != "ns":
+        return f"Time{arrow_type.bit_width}({_ARROW_UNITS[arrow_type.unit]})"
+    if pa.types.is_duration(arrow_type):
+        return f"Duration({_ARROW_UNITS[arrow_type.unit]})"
+    if pa.types.is_float16(arrow_type):
+        return "Float16"
+    return None
+
+
+def _cast(inner: Expr, arrow_type: Any, is_try: bool = False) -> Expr:
+    arrow_name = _arrow_cast_type(arrow_type)
+    if arrow_name is None:
+        return _Cast(inner, _arrow_type_to_sql(arrow_type), is_try)
+    func = "ARROW_TRY_CAST" if is_try else "ARROW_CAST"
+    return _Func(func, [inner, _Literal(arrow_name)])
 
 
 class _Col(Expr):
