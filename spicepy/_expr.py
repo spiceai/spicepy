@@ -217,35 +217,44 @@ def _coerce(value: object) -> Expr:
     return _Literal(value)
 
 
+# pyarrow.types predicates and the SQL type name the runtime's planner reads
+# for each: https://datafusion.apache.org/user-guide/sql/data_types.html
+_ARROW_SQL_TYPES = (
+    ("is_int8", "TINYINT"),
+    ("is_int16", "SMALLINT"),
+    ("is_int32", "INT"),
+    ("is_int64", "BIGINT"),
+    ("is_uint8", "TINYINT UNSIGNED"),
+    ("is_uint16", "SMALLINT UNSIGNED"),
+    ("is_uint32", "INT UNSIGNED"),
+    ("is_uint64", "BIGINT UNSIGNED"),
+    ("is_float32", "FLOAT"),
+    ("is_float64", "DOUBLE"),
+    ("is_boolean", "BOOLEAN"),
+    ("is_string", "VARCHAR"),
+    ("is_large_string", "VARCHAR"),
+    ("is_binary", "BYTEA"),
+    ("is_large_binary", "BYTEA"),
+    ("is_date32", "DATE"),
+    ("is_date64", "DATE"),
+    ("is_time", "TIME"),
+    ("is_timestamp", "TIMESTAMP"),
+)
+
+
 def _arrow_type_to_sql(arrow_type: Any) -> str:
     import pyarrow as pa  # local import to keep base module light
 
     if isinstance(arrow_type, str):
         return arrow_type
-    if isinstance(arrow_type, pa.DataType):
-        # Map a few common types to their SQL names; fall back to str() for the rest.
-        if pa.types.is_int8(arrow_type):
-            return "TINYINT"
-        if pa.types.is_int16(arrow_type):
-            return "SMALLINT"
-        if pa.types.is_int32(arrow_type):
-            return "INT"
-        if pa.types.is_int64(arrow_type):
-            return "BIGINT"
-        if pa.types.is_float32(arrow_type):
-            return "FLOAT"
-        if pa.types.is_float64(arrow_type):
-            return "DOUBLE"
-        if pa.types.is_boolean(arrow_type):
-            return "BOOLEAN"
-        if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type):
-            return "VARCHAR"
-        if pa.types.is_date32(arrow_type) or pa.types.is_date64(arrow_type):
-            return "DATE"
-        if pa.types.is_timestamp(arrow_type):
-            return "TIMESTAMP"
-        return str(arrow_type).upper()
-    raise TypeError(f"Unsupported cast target: {arrow_type!r}")
+    if not isinstance(arrow_type, pa.DataType):
+        raise TypeError(f"Unsupported cast target: {arrow_type!r}")
+    if pa.types.is_decimal(arrow_type):
+        return f"DECIMAL({arrow_type.precision}, {arrow_type.scale})"
+    for predicate, sql_type in _ARROW_SQL_TYPES:
+        if getattr(pa.types, predicate)(arrow_type):
+            return sql_type
+    return str(arrow_type).upper()
 
 
 class _Col(Expr):
