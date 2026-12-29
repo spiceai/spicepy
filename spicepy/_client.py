@@ -558,6 +558,7 @@ class Client:
             )
 
         self.api_key = api_key
+        flight_url = flight_url.strip()
         tls_root_certs = _Cert(tls_root_cert).tls_root_certs
         # Only a CA the caller chose is forwarded to ADBC and HTTP; without one
         # they keep their own defaults (system roots, certifi/REQUESTS_CA_BUNDLE).
