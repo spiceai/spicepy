@@ -136,7 +136,7 @@ def _check_parameters(parameters: list[Any]) -> None:
             json.dumps(value, allow_nan=False)
         except TypeError as err:
             raise TypeError(
-                f"Parameter ${position} is a {type(value).__name__}, which is not "
+                f"Parameter ${position} has the type {type(value).__name__}, which is not "
                 "JSON-encodable. query_with_params() takes str, int, float, bool or "
                 "None; use sql_with_params() to bind an Arrow-typed value."
             ) from err
