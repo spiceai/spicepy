@@ -337,9 +337,21 @@ class TestQueryWithParamsEncoding:
     def test_non_json_type_names_the_parameter(self, value, type_name: str) -> None:
         http = MagicMock()
         with pytest.raises(
-            TypeError, match=rf"Parameter \$2 is a {type_name}.*sql_with_params"
+            TypeError,
+            match=rf"Parameter \$2 cannot be encoded as JSON: .*{type_name}.*"
+            r"sql_with_params",
         ):
             _client_with_http(http).query_with_params("SELECT $1, $2", ["a", value])
+        http.send_request_raw.assert_not_called()
+
+    def test_nested_non_json_type_names_the_parameter(self) -> None:
+        http = MagicMock()
+        with pytest.raises(
+            TypeError, match=r"Parameter \$1 cannot be encoded.*Decimal"
+        ):
+            _client_with_http(http).query_with_params(
+                "SELECT $1", [[decimal.Decimal("1.5")]]
+            )
         http.send_request_raw.assert_not_called()
 
     def test_request_body_is_valid_json(self) -> None:

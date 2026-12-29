@@ -134,15 +134,11 @@ def _check_parameters(parameters: list[Any]) -> None:
             )
         try:
             json.dumps(value, allow_nan=False)
-        except TypeError as err:
-            raise TypeError(
-                f"Parameter ${position} has the type {type(value).__name__}, which is not "
-                "JSON-encodable. query_with_params() takes str, int, float, bool or "
-                "None; use sql_with_params() to bind an Arrow-typed value."
-            ) from err
-        except ValueError as err:
-            raise ValueError(
-                f"Parameter ${position} cannot be encoded as JSON: {err}"
+        except (TypeError, ValueError) as err:
+            raise type(err)(
+                f"Parameter ${position} cannot be encoded as JSON: {err}. "
+                "query_with_params() takes str, int, float, bool or None; use "
+                "sql_with_params() to bind an Arrow-typed value."
             ) from err
 
 
