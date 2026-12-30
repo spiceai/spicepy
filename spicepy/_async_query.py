@@ -123,9 +123,15 @@ def _query_error_message(response_json: Any, response: Any) -> str:
     status = f"HTTP {response.status_code}"
     if response_json is not None:
         return status
-    text = getattr(response, "text", None)
-    text = " ".join(text.split()) if isinstance(text, str) else ""
-    if len(text) > _MAX_ERROR_TEXT:
+    body = getattr(response, "text", None)
+    if not isinstance(body, str):
+        return status
+    # Cut first, so a large body is not processed whole, and keep control
+    # characters out of a message that may be printed to a terminal or a log.
+    head = body[: _MAX_ERROR_TEXT * 4]
+    head = "".join(ch if ch.isprintable() else " " for ch in head)
+    text = " ".join(head.split())
+    if len(text) > _MAX_ERROR_TEXT or len(body) > len(head):
         text = text[:_MAX_ERROR_TEXT] + "..."
     return f"{status}: {text}" if text else status
 

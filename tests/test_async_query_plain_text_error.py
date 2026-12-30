@@ -122,3 +122,12 @@ class TestOtherBodiesAreUnchanged:
             client.query("SELECT 1")
 
         assert str(excinfo.value).endswith("Failed to submit async query: HTTP 500")
+
+    def test_control_characters_are_dropped(self) -> None:
+        body = "bad\x1b[31m gateway\x00\x07\u202e here"
+        client = _client(_text_response(502, body))
+
+        with pytest.raises(SpiceAIError) as excinfo:
+            client.query("SELECT 1")
+
+        assert str(excinfo.value).endswith("HTTP 502: bad [31m gateway here")
