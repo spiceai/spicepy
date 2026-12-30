@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 import json
+import math
 import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -118,6 +119,29 @@ def _query_error_message(response_json: Any, status_code: int) -> str:
     return f"HTTP {status_code}"
 
 
+def _check_parameters(parameters: list[Any]) -> None:
+    """Raise for a parameter the runtime cannot read from a JSON request body.
+
+    JSON has no NaN or Infinity, and Python's encoder writes them as bare
+    ``NaN``/``Infinity`` tokens the runtime rejects as a malformed body.
+    """
+    for position, value in enumerate(parameters, start=1):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(
+                f"Parameter ${position} is {value!r}, which JSON cannot carry, so an "
+                "async query cannot bind it. Use sql_with_params() to bind a "
+                "non-finite float."
+            )
+        try:
+            json.dumps(value, allow_nan=False)
+        except (TypeError, ValueError) as err:
+            raise type(err)(
+                f"Parameter ${position} cannot be encoded as JSON: {err}. "
+                "query_with_params() takes str, int, float, bool or None; use "
+                "sql_with_params() to bind an Arrow-typed value."
+            ) from err
+
+
 def submit_query(client: Client, sql: str, *, parameters: list[Any] | None) -> QueryJob:
     """Submit ``sql`` for asynchronous execution and return a job handle."""
     if not sql or not sql.strip():
@@ -125,6 +149,7 @@ def submit_query(client: Client, sql: str, *, parameters: list[Any] | None) -> Q
 
     body: dict[str, Any] = {"sql": sql}
     if parameters is not None:
+        _check_parameters(parameters)
         body["parameters"] = parameters
 
     response = client.http.send_request_raw(
