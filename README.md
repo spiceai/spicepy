@@ -262,7 +262,7 @@ Entry points on `Client`:
 
 DataFrame operations include `select`, `with_column(s)`, `drop`, `rename`, `cast`, `filter`/`where`, `limit`, `head`, `sort`/`order_by`, `distinct`, `union`, `intersect`, `except_`, `join`, `cross_join`, `group_by(...).aggregate(...)`, `schema`, `explain`, `to_sql`, and the materializers `collect`/`to_arrow`/`to_pandas`/`to_polars`/`to_pylist`/`to_pydict`/`count`/`show`.
 
-`cast` and `Expr.cast`/`try_cast` take a SQL type name (`"BIGINT"`) or a pyarrow type, such as `pa.decimal128(10, 2)`, `pa.uint32()`, `pa.binary()` or `pa.time64("us")`. A pyarrow timestamp, time or duration keeps its unit and time zone: `col("ts").cast(pa.timestamp("ms", "UTC"))` returns a `timestamp[ms, tz=UTC]` column.
+`cast` and `Expr.cast`/`try_cast` take a SQL type name (`"BIGINT"`) or a pyarrow type, such as `pa.decimal128(10, 2)`, `pa.uint32()`, `pa.binary()` or `pa.time64("us")`. A pyarrow timestamp, time or duration keeps its unit and time zone: `col("ts").cast(pa.timestamp("ms", "UTC"))` returns a `timestamp[ms, tz=UTC]` column. A list, struct, map, dictionary, fixed-size binary or interval type works too: `col("tags").cast(pa.list_(pa.string()))` returns a `list<item: string>` column.
 
 A sorted frame keeps its order through `limit`, `filter`, `select`, `with_column(s)`, `drop`, `rename` and `cast`, so `df.sort(col("revenue").desc()).select("city").limit(10)` returns the ten highest-revenue rows. Other operations, such as `distinct`, joins and aggregates (`group_by(...).aggregate(...)`, or a `select` of aggregate functions such as `F.max`), return rows in no set order: sort after them.
 

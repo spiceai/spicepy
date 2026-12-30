@@ -42,6 +42,45 @@ ARROW_CAST_CASES = [
     (pa.duration("s"), "Duration(Second)"),
     (pa.duration("ns"), "Duration(Nanosecond)"),
     (pa.float16(), "Float16"),
+    (pa.list_(pa.int32()), "List(Int32)"),
+    (pa.large_list(pa.string()), "LargeList(Utf8)"),
+    (pa.list_(pa.float64(), 3), "FixedSizeList(3 x Float64)"),
+    (pa.list_view(pa.int64()), "ListView(Int64)"),
+    (pa.large_list_view(pa.int64()), "LargeListView(Int64)"),
+    (pa.list_(pa.list_(pa.uint8())), "List(List(UInt8))"),
+    (pa.list_(pa.timestamp("ms")), "List(Timestamp(Millisecond, None))"),
+    (pa.list_(pa.time64("ns")), "List(Time64(Nanosecond))"),
+    (pa.list_(pa.decimal128(10, 2)), "List(Decimal128(10, 2))"),
+    (pa.list_(pa.decimal256(50, 1)), "List(Decimal256(50, 1))"),
+    (
+        pa.list_(pa.field("item", pa.int32(), nullable=False)),
+        "List(non-null Int32)",
+    ),
+    (
+        pa.struct([("a", pa.int32()), ("b c", pa.large_string())]),
+        'Struct("a": Int32, "b c": LargeUtf8)',
+    ),
+    (
+        pa.struct([pa.field("a", pa.list_(pa.date32()), nullable=False)]),
+        'Struct("a": non-null List(Date32))',
+    ),
+    (
+        pa.map_(pa.string(), pa.float64()),
+        'Map("entries": non-null Struct("key": non-null Utf8, "value": Float64),'
+        " unsorted)",
+    ),
+    (
+        pa.map_(pa.int64(), pa.bool_(), keys_sorted=True),
+        'Map("entries": non-null Struct("key": non-null Int64, "value": Boolean),'
+        " sorted)",
+    ),
+    (pa.dictionary(pa.int32(), pa.string()), "Dictionary(Int32, Utf8)"),
+    (pa.binary(4), "FixedSizeBinary(4)"),
+    (pa.list_(pa.binary(4)), "List(FixedSizeBinary(4))"),
+    (pa.month_day_nano_interval(), "Interval(MonthDayNano)"),
+    (pa.list_(pa.duration("us")), "List(Duration(Microsecond))"),
+    (pa.string_view(), "Utf8View"),
+    (pa.binary_view(), "BinaryView"),
 ]
 
 
@@ -77,7 +116,7 @@ def test_cast_of_an_aliased_column_drops_the_alias() -> None:
     assert sql == """ARROW_CAST("x", 'Timestamp(Microsecond, Some("UTC"))')"""
 
 
-@pytest.mark.parametrize("zone", ['UTC")) --', "UTC\\"])
+@pytest.mark.parametrize("zone", ['UTC")) --', "UTC\\", "UTC\n) --"])
 def test_cast_refuses_a_time_zone_that_would_end_the_type_name(zone: str) -> None:
     with pytest.raises(ValueError, match="Unsupported time zone"):
         col("x").cast(pa.timestamp("us", zone))
@@ -86,3 +125,34 @@ def test_cast_refuses_a_time_zone_that_would_end_the_type_name(zone: str) -> Non
 def test_cast_escapes_a_quote_in_the_time_zone() -> None:
     sql = col("x").cast(pa.timestamp("us", "it's")).to_sql()
     assert sql == """ARROW_CAST("x", 'Timestamp(Microsecond, Some("it''s"))')"""
+
+
+def test_cast_keeps_the_time_zone_of_a_nested_timestamp() -> None:
+    sql = col("x").cast(pa.list_(pa.timestamp("us", "UTC"))).to_sql()
+    assert sql == """ARROW_CAST("x", 'List(Timestamp(Microsecond, Some("UTC")))')"""
+
+
+def test_cast_escapes_a_quote_in_a_struct_field_name() -> None:
+    sql = col("x").cast(pa.struct([("it's", pa.int32())])).to_sql()
+    assert sql == """ARROW_CAST("x", 'Struct("it''s": Int32)')"""
+
+
+@pytest.mark.parametrize("name", ['a": Int32) --', "a\\", "a\nb"])
+def test_cast_refuses_a_field_name_that_would_end_the_type_name(name: str) -> None:
+    with pytest.raises(ValueError, match="Unsupported field name"):
+        col("x").cast(pa.struct([(name, pa.int32())]))
+
+
+def test_cast_refuses_a_time_zone_that_would_end_a_nested_type_name() -> None:
+    with pytest.raises(ValueError, match="Unsupported time zone"):
+        col("x").cast(pa.list_(pa.timestamp("us", 'UTC")) --')))
+
+
+@pytest.mark.parametrize(
+    "arrow_type",
+    [pa.list_(pa.null()), pa.dense_union([pa.field("a", pa.int32())])],
+    ids=str,
+)
+def test_cast_refuses_a_type_arrow_cast_cannot_name(arrow_type: pa.DataType) -> None:
+    with pytest.raises(TypeError, match="Unsupported cast target"):
+        col("x").cast(arrow_type)
