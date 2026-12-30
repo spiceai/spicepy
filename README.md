@@ -272,7 +272,7 @@ A sorted frame keeps its order through `limit`, `filter`, `select`, `with_column
 
 #### Expressions
 
-`Expr` is the expression type. Build one with `col(name)`, `lit(value)`, or any of the functions in `spicepy.functions`. Operators (`+ - * / % == != < <= > >= & | ~`) return new `Expr`s, so expressions compose without evaluating.
+`Expr` is the expression type. Build one with `col(name)`, `lit(value)`, or any of the functions in `spicepy.functions`. Operators (`+ - * / % == != < <= > >= & | ~`) return new `Expr`s, so expressions compose without evaluating. Python's `and`, `or`, `not`, `in` and chained comparisons (`1 < col("x") < 10`) cannot be overloaded, so using an `Expr` with one raises a `TypeError`: write `&`, `|`, `~`, `in_()` and `between()` instead.
 
 ```python
 from spicepy import col, lit, case
