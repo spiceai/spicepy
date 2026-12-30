@@ -104,19 +104,36 @@ class QueryResult:
         return len(self.data)
 
 
-def _query_error_message(response_json: Any, status_code: int) -> str:
+_MAX_ERROR_TEXT = 500
+
+
+def _query_error_message(response_json: Any, response: Any) -> str:
     """Extract the runtime's plain-text explanation from a transport-level error.
 
     These endpoints answer routing/availability failures (503 cluster mode
     required, 404 not found, ...) as ``{"error": "..."}`` — a different, flatter
     shape than the ``error_code``/``message``/``sql_state`` object a job's own
-    ``error`` field carries once submitted.
+    ``error`` field carries once submitted. A request body the runtime cannot
+    read is answered in bare text, which is kept after the status.
     """
     if isinstance(response_json, dict):
         detail = response_json.get("error")
         if isinstance(detail, str) and detail:
             return detail
-    return f"HTTP {status_code}"
+    status = f"HTTP {response.status_code}"
+    if response_json is not None:
+        return status
+    body = getattr(response, "text", None)
+    if not isinstance(body, str):
+        return status
+    # Cut first, so a large body is not processed whole, and keep control
+    # characters out of a message that may be printed to a terminal or a log.
+    head = body[: _MAX_ERROR_TEXT * 4]
+    head = "".join(ch if ch.isprintable() else " " for ch in head)
+    text = " ".join(head.split())
+    if len(text) > _MAX_ERROR_TEXT or len(body) > len(head):
+        text = text[:_MAX_ERROR_TEXT] + "..."
+    return f"{status}: {text}" if text else status
 
 
 def _check_parameters(parameters: list[Any]) -> None:
@@ -166,7 +183,7 @@ def submit_query(client: Client, sql: str, *, parameters: list[Any] | None) -> Q
 
     if response.status_code != 202:
         raise SpiceAIError(
-            f"Failed to submit async query: {_query_error_message(payload, response.status_code)}"
+            f"Failed to submit async query: {_query_error_message(payload, response)}"
         )
 
     if not isinstance(payload, dict) or "query_id" not in payload:
@@ -216,7 +233,7 @@ class QueryJob:
         if response.status_code != 200:
             raise SpiceAIError(
                 f"Failed to get status for async query {self._query_id!r}: "
-                f"{_query_error_message(payload, response.status_code)}"
+                f"{_query_error_message(payload, response)}"
             )
         if not isinstance(payload, dict):
             raise SpiceAIError(
@@ -300,7 +317,7 @@ class QueryJob:
         if response.status_code != 200:
             raise SpiceAIError(
                 f"Failed to cancel async query {self._query_id!r}: "
-                f"{_query_error_message(payload, response.status_code)}"
+                f"{_query_error_message(payload, response)}"
             )
 
         if isinstance(payload, dict) and "status" in payload:
@@ -334,7 +351,7 @@ class QueryJob:
             raise SpiceAIError(
                 f"Failed to fetch result chunk {chunk_index} for async query "
                 f"{self._query_id!r}: "
-                f"{_query_error_message(payload, response.status_code)}"
+                f"{_query_error_message(payload, response)}"
             )
         if not isinstance(payload, dict):
             raise SpiceAIError(
@@ -369,7 +386,7 @@ def list_queries(
     if response.status_code != 200:
         raise SpiceAIError(
             f"Failed to list async queries: "
-            f"{_query_error_message(payload, response.status_code)}"
+            f"{_query_error_message(payload, response)}"
         )
     if not isinstance(payload, dict):
         raise SpiceAIError(
