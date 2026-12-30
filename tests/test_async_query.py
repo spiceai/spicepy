@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime
+import decimal
 import json
 from unittest.mock import MagicMock
 
@@ -304,3 +306,68 @@ class TestListQueries:
 
         assert result.total_count == 1
         assert next(iter(result)).query_id == "job-1"
+
+
+class TestQueryWithParamsEncoding:
+    """Parameters the JSON request body cannot carry fail before anything is sent."""
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_float_raises_without_http_call(self, value: float) -> None:
+        http = MagicMock()
+        with pytest.raises(ValueError, match=r"Parameter \$2 is .*sql_with_params"):
+            _client_with_http(http).query_with_params("SELECT $1, $2", [1, value])
+        http.send_request_raw.assert_not_called()
+
+    def test_nested_non_finite_float_raises_without_http_call(self) -> None:
+        http = MagicMock()
+        with pytest.raises(ValueError, match=r"Parameter \$1 cannot be encoded"):
+            _client_with_http(http).query_with_params(
+                "SELECT $1", [[1.0, float("nan")]]
+            )
+        http.send_request_raw.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("value", "type_name"),
+        [
+            (decimal.Decimal("1.5"), "Decimal"),
+            (datetime.date(2024, 1, 2), "date"),
+            (b"ab", "bytes"),
+        ],
+    )
+    def test_non_json_type_names_the_parameter(self, value, type_name: str) -> None:
+        http = MagicMock()
+        with pytest.raises(
+            TypeError,
+            match=rf"Parameter \$2 cannot be encoded as JSON: .*{type_name}.*"
+            r"sql_with_params",
+        ):
+            _client_with_http(http).query_with_params("SELECT $1, $2", ["a", value])
+        http.send_request_raw.assert_not_called()
+
+    def test_nested_non_json_type_names_the_parameter(self) -> None:
+        http = MagicMock()
+        with pytest.raises(
+            TypeError, match=r"Parameter \$1 cannot be encoded.*Decimal"
+        ):
+            _client_with_http(http).query_with_params(
+                "SELECT $1", [[decimal.Decimal("1.5")]]
+            )
+        http.send_request_raw.assert_not_called()
+
+    def test_request_body_is_valid_json(self) -> None:
+        http = MagicMock()
+        http.send_request_raw.return_value = _response(
+            202, {"query_id": "job-1", "status": "PENDING"}
+        )
+
+        _client_with_http(http).query_with_params(
+            "SELECT $1, $2, $3, $4, $5", [1.5, 2**70, "a", None, True]
+        )
+
+        def reject(token: str) -> None:
+            raise AssertionError(f"body holds the non-JSON token {token}")
+
+        body = json.loads(
+            http.send_request_raw.call_args.kwargs["body"], parse_constant=reject
+        )
+        assert body["parameters"] == [1.5, 2**70, "a", None, True]

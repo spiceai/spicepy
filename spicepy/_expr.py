@@ -41,11 +41,11 @@ class Expr:
     # --- type coercion ---
 
     def cast(self, arrow_type: Any) -> Expr:
-        return _Cast(self, _arrow_type_to_sql(arrow_type))
+        return _cast(self, arrow_type)
 
     def try_cast(self, arrow_type: Any) -> Expr:
         """Like :meth:`cast` but yields NULL instead of erroring on failure."""
-        return _Cast(self, _arrow_type_to_sql(arrow_type), is_try=True)
+        return _cast(self, arrow_type, is_try=True)
 
     # --- comparison (DSL: returns Expr, not bool — see class docstring) ---
 
@@ -96,6 +96,9 @@ class Expr:
     def __mod__(self, other: object) -> Expr:
         return _BinOp(self, "%", _coerce(other))
 
+    def __rmod__(self, other: object) -> Expr:
+        return _BinOp(_coerce(other), "%", self)
+
     def __neg__(self) -> Expr:
         return _UnaryOp("-", self)
 
@@ -104,8 +107,14 @@ class Expr:
     def __and__(self, other: object) -> Expr:
         return _BinOp(self, "AND", _coerce(other))
 
+    def __rand__(self, other: object) -> Expr:
+        return _BinOp(_coerce(other), "AND", self)
+
     def __or__(self, other: object) -> Expr:
         return _BinOp(self, "OR", _coerce(other))
+
+    def __ror__(self, other: object) -> Expr:
+        return _BinOp(_coerce(other), "OR", self)
 
     def __invert__(self) -> Expr:
         return _UnaryOp("NOT", self)
@@ -121,10 +130,14 @@ class Expr:
     # --- set membership ---
 
     def in_(self, values: list[Any]) -> Expr:
+        """Whether this expression equals any of ``values``.
+
+        Each value is a Python literal or an :class:`Expr`, such as a column,
+        a function call or ``lit(...)``.
+        """
         if not values:
             return _Raw("FALSE")
-        rendered = ", ".join(quote_literal(v) for v in values)
-        return _Postfix(self, f"IN ({rendered})")
+        return _In(self, [_coerce(v) for v in values])
 
     def between(self, lo: Any, hi: Any) -> Expr:
         return _Between(self, _coerce(lo), _coerce(hi))
@@ -186,6 +199,24 @@ class Expr:
     def __hash__(self) -> int:
         return id(self)
 
+    def __bool__(self) -> bool:
+        raise TypeError(
+            "An Expr has no truth value, so `and`, `or`, `not`, `in`, `if` and "
+            "chained comparisons (`1 < x < 10`) cannot build SQL. Use `&`, `|` "
+            "and `~` with each comparison in parentheses, and in_() or between()."
+        )
+
+
+def _unalias(expr: Expr) -> Expr:
+    """The expression an alias names.
+
+    ``AS`` is valid only where a projection lists the expression, so every
+    other position renders what the alias wraps.
+    """
+    while isinstance(expr, _Alias):
+        expr = expr.inner
+    return expr
+
 
 def _coerce(value: object) -> Expr:
     if isinstance(value, Expr):
@@ -193,35 +224,193 @@ def _coerce(value: object) -> Expr:
     return _Literal(value)
 
 
+# pyarrow.types predicates and the SQL type name the runtime's planner reads
+# for each: https://datafusion.apache.org/user-guide/sql/data_types.html
+_ARROW_SQL_TYPES = (
+    ("is_int8", "TINYINT"),
+    ("is_int16", "SMALLINT"),
+    ("is_int32", "INT"),
+    ("is_int64", "BIGINT"),
+    ("is_uint8", "TINYINT UNSIGNED"),
+    ("is_uint16", "SMALLINT UNSIGNED"),
+    ("is_uint32", "INT UNSIGNED"),
+    ("is_uint64", "BIGINT UNSIGNED"),
+    ("is_float32", "FLOAT"),
+    ("is_float64", "DOUBLE"),
+    ("is_boolean", "BOOLEAN"),
+    ("is_string", "VARCHAR"),
+    ("is_large_string", "VARCHAR"),
+    ("is_binary", "BYTEA"),
+    ("is_large_binary", "BYTEA"),
+    ("is_date32", "DATE"),
+    ("is_date64", "DATE"),
+    ("is_time", "TIME"),
+    ("is_timestamp", "TIMESTAMP"),
+)
+_TIMESTAMP_PRECISION = {"s": 0, "ms": 3, "us": 6}
+_ARROW_UNITS = {
+    "s": "Second",
+    "ms": "Millisecond",
+    "us": "Microsecond",
+    "ns": "Nanosecond",
+}
+
+
 def _arrow_type_to_sql(arrow_type: Any) -> str:
     import pyarrow as pa  # local import to keep base module light
 
     if isinstance(arrow_type, str):
         return arrow_type
-    if isinstance(arrow_type, pa.DataType):
-        # Map a few common types to their SQL names; fall back to str() for the rest.
-        if pa.types.is_int8(arrow_type):
-            return "TINYINT"
-        if pa.types.is_int16(arrow_type):
-            return "SMALLINT"
-        if pa.types.is_int32(arrow_type):
-            return "INT"
-        if pa.types.is_int64(arrow_type):
-            return "BIGINT"
-        if pa.types.is_float32(arrow_type):
-            return "FLOAT"
-        if pa.types.is_float64(arrow_type):
-            return "DOUBLE"
-        if pa.types.is_boolean(arrow_type):
-            return "BOOLEAN"
-        if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type):
-            return "VARCHAR"
-        if pa.types.is_date32(arrow_type) or pa.types.is_date64(arrow_type):
-            return "DATE"
-        if pa.types.is_timestamp(arrow_type):
-            return "TIMESTAMP"
-        return str(arrow_type).upper()
-    raise TypeError(f"Unsupported cast target: {arrow_type!r}")
+    if not isinstance(arrow_type, pa.DataType):
+        raise TypeError(f"Unsupported cast target: {arrow_type!r}")
+    if pa.types.is_decimal(arrow_type):
+        return f"DECIMAL({arrow_type.precision}, {arrow_type.scale})"
+    if pa.types.is_timestamp(arrow_type) and arrow_type.unit != "ns":
+        return f"TIMESTAMP({_TIMESTAMP_PRECISION[arrow_type.unit]})"
+    for predicate, sql_type in _ARROW_SQL_TYPES:
+        if getattr(pa.types, predicate)(arrow_type):
+            return sql_type
+    return str(arrow_type).upper()
+
+
+_ARROW_TYPE_NAMES = (
+    ("is_boolean", "Boolean"),
+    ("is_int8", "Int8"),
+    ("is_int16", "Int16"),
+    ("is_int32", "Int32"),
+    ("is_int64", "Int64"),
+    ("is_uint8", "UInt8"),
+    ("is_uint16", "UInt16"),
+    ("is_uint32", "UInt32"),
+    ("is_uint64", "UInt64"),
+    ("is_float16", "Float16"),
+    ("is_float32", "Float32"),
+    ("is_float64", "Float64"),
+    ("is_string", "Utf8"),
+    ("is_large_string", "LargeUtf8"),
+    ("is_string_view", "Utf8View"),
+    ("is_binary", "Binary"),
+    ("is_large_binary", "LargeBinary"),
+    ("is_binary_view", "BinaryView"),
+    ("is_date32", "Date32"),
+    ("is_date64", "Date64"),
+)
+_ARROW_LIST_NAMES = (
+    ("is_list", "List"),
+    ("is_large_list", "LargeList"),
+    ("is_list_view", "ListView"),
+    ("is_large_list_view", "LargeListView"),
+)
+_ARROW_INTERVAL_NAMES = {
+    "month_interval": "YearMonth",
+    "day_time_interval": "DayTime",
+    "month_day_nano_interval": "MonthDayNano",
+}
+
+
+def _arrow_field_name(field: Any) -> str:
+    # arrow_cast reads a quoted name as written, with no escape sequences.
+    name = field.name
+    if '"' in name or "\\" in name or not name.isprintable():
+        raise ValueError(f"Unsupported field name in a cast target: {name!r}")
+    return f'"{name}"'
+
+
+def _arrow_field_type(field: Any) -> str:
+    name = _arrow_type_name(field.type)
+    return name if field.nullable else f"non-null {name}"
+
+
+def _arrow_nested_type_name(arrow_type: Any) -> str | None:
+    import pyarrow as pa  # local import to keep base module light
+
+    for predicate, name in _ARROW_LIST_NAMES:
+        if getattr(pa.types, predicate)(arrow_type):
+            return f"{name}({_arrow_field_type(arrow_type.value_field)})"
+    if pa.types.is_fixed_size_list(arrow_type):
+        item = _arrow_field_type(arrow_type.value_field)
+        return f"FixedSizeList({arrow_type.list_size} x {item})"
+    if pa.types.is_struct(arrow_type):
+        fields = ", ".join(
+            f"{_arrow_field_name(field)}: {_arrow_field_type(field)}"
+            for field in arrow_type
+        )
+        return f"Struct({fields})"
+    if pa.types.is_map(arrow_type):
+        key = _arrow_type_name(arrow_type.key_type)
+        value = _arrow_field_type(arrow_type.item_field)
+        order = "sorted" if arrow_type.keys_sorted else "unsorted"
+        entries = f'Struct("key": non-null {key}, "value": {value})'
+        return f'Map("entries": non-null {entries}, {order})'
+    if pa.types.is_dictionary(arrow_type):
+        index = _arrow_type_name(arrow_type.index_type)
+        return f"Dictionary({index}, {_arrow_type_name(arrow_type.value_type)})"
+    return None
+
+
+def _arrow_type_name(arrow_type: Any) -> str:
+    """The name ``arrow_cast`` reads as ``arrow_type``.
+
+    https://datafusion.apache.org/user-guide/sql/scalar_functions.html#arrow-cast
+    """
+    import pyarrow as pa  # local import to keep base module light
+
+    for predicate, name in _ARROW_TYPE_NAMES:
+        if getattr(pa.types, predicate)(arrow_type):
+            return name
+    if pa.types.is_timestamp(arrow_type):
+        unit = _ARROW_UNITS[arrow_type.unit]
+        if arrow_type.tz is None:
+            return f"Timestamp({unit}, None)"
+        zone = arrow_type.tz
+        if '"' in zone or "\\" in zone or not zone.isprintable():
+            raise ValueError(f"Unsupported time zone: {arrow_type.tz!r}")
+        return f'Timestamp({unit}, Some("{arrow_type.tz}"))'
+    if pa.types.is_time(arrow_type):
+        return f"Time{arrow_type.bit_width}({_ARROW_UNITS[arrow_type.unit]})"
+    if pa.types.is_duration(arrow_type):
+        return f"Duration({_ARROW_UNITS[arrow_type.unit]})"
+    if pa.types.is_interval(arrow_type):
+        return f"Interval({_ARROW_INTERVAL_NAMES[str(arrow_type)]})"
+    if pa.types.is_decimal(arrow_type):
+        bits = arrow_type.bit_width
+        return f"Decimal{bits}({arrow_type.precision}, {arrow_type.scale})"
+    if pa.types.is_fixed_size_binary(arrow_type):
+        return f"FixedSizeBinary({arrow_type.byte_width})"
+    nested = _arrow_nested_type_name(arrow_type)
+    if nested is None:
+        raise TypeError(f"Unsupported cast target: {arrow_type!r}")
+    return nested
+
+
+def _arrow_cast_type(arrow_type: Any) -> str | None:
+    """The ``arrow_cast`` name of a type no SQL type name spells, else ``None``."""
+    import pyarrow as pa  # local import to keep base module light
+
+    if not isinstance(arrow_type, pa.DataType):
+        return None
+    types = pa.types
+    by_name = (
+        (types.is_timestamp(arrow_type) and arrow_type.tz is not None)
+        or (types.is_time(arrow_type) and arrow_type.unit != "ns")
+        or types.is_duration(arrow_type)
+        or types.is_interval(arrow_type)
+        or types.is_float16(arrow_type)
+        or types.is_string_view(arrow_type)
+        or types.is_binary_view(arrow_type)
+        or (types.is_fixed_size_binary(arrow_type) and not types.is_decimal(arrow_type))
+        or types.is_nested(arrow_type)
+        or types.is_dictionary(arrow_type)
+    )
+    return _arrow_type_name(arrow_type) if by_name else None
+
+
+def _cast(inner: Expr, arrow_type: Any, is_try: bool = False) -> Expr:
+    arrow_name = _arrow_cast_type(arrow_type)
+    if arrow_name is None:
+        return _Cast(inner, _arrow_type_to_sql(arrow_type), is_try)
+    func = "ARROW_TRY_CAST" if is_try else "ARROW_CAST"
+    return _Func(func, [inner, _Literal(arrow_name)])
 
 
 class _Col(Expr):
@@ -268,7 +457,8 @@ class _BinOp(Expr):
         self.right = right
 
     def to_sql(self) -> str:
-        return f"({self.left.to_sql()} {self.op} {self.right.to_sql()})"
+        left = _unalias(self.left).to_sql()
+        return f"({left} {self.op} {_unalias(self.right).to_sql()})"
 
 
 class _UnaryOp(Expr):
@@ -279,7 +469,7 @@ class _UnaryOp(Expr):
         self.inner = inner
 
     def to_sql(self) -> str:
-        return f"({self.op} {self.inner.to_sql()})"
+        return f"({self.op} {_unalias(self.inner).to_sql()})"
 
 
 class _Postfix(Expr):
@@ -290,7 +480,19 @@ class _Postfix(Expr):
         self.suffix = suffix
 
     def to_sql(self) -> str:
-        return f"({self.inner.to_sql()} {self.suffix})"
+        return f"({_unalias(self.inner).to_sql()} {self.suffix})"
+
+
+class _In(Expr):
+    __slots__ = ("inner", "values")
+
+    def __init__(self, inner: Expr, values: list[Expr]) -> None:
+        self.inner = inner
+        self.values = values
+
+    def to_sql(self) -> str:
+        rendered = ", ".join(_unalias(value).to_sql() for value in self.values)
+        return f"({_unalias(self.inner).to_sql()} IN ({rendered}))"
 
 
 class _Between(Expr):
@@ -302,9 +504,8 @@ class _Between(Expr):
         self.hi = hi
 
     def to_sql(self) -> str:
-        return (
-            f"({self.inner.to_sql()} BETWEEN {self.lo.to_sql()} AND {self.hi.to_sql()})"
-        )
+        lo, hi = _unalias(self.lo).to_sql(), _unalias(self.hi).to_sql()
+        return f"({_unalias(self.inner).to_sql()} BETWEEN {lo} AND {hi})"
 
 
 class _Alias(Expr):
@@ -315,7 +516,7 @@ class _Alias(Expr):
         self.name = name
 
     def to_sql(self) -> str:
-        return f"{self.inner.to_sql()} AS {quote_ident(self.name)}"
+        return f"{_unalias(self.inner).to_sql()} AS {quote_ident(self.name)}"
 
 
 class _Cast(Expr):
@@ -328,7 +529,7 @@ class _Cast(Expr):
 
     def to_sql(self) -> str:
         func = "TRY_CAST" if self.is_try else "CAST"
-        return f"{func}({self.inner.to_sql()} AS {self.type_sql})"
+        return f"{func}({_unalias(self.inner).to_sql()} AS {self.type_sql})"
 
 
 class _Func(Expr):
@@ -353,10 +554,10 @@ class _Func(Expr):
         if not self.args:
             call = f"{self.name}()"
         else:
-            rendered = ", ".join(a.to_sql() for a in self.args)
+            rendered = ", ".join(_unalias(a).to_sql() for a in self.args)
             call = f"{self.name}({prefix}{rendered})"
         if self.filter_pred is not None:
-            call = f"{call} FILTER (WHERE {self.filter_pred.to_sql()})"
+            call = f"{call} FILTER (WHERE {_unalias(self.filter_pred).to_sql()})"
         return call
 
     def filter(self, predicate: Expr) -> _Func:
@@ -403,9 +604,11 @@ class _Case(Expr):
             raise ValueError("CASE expression has no WHEN clauses")
         parts = ["CASE"]
         for pred, val in self.branches:
-            parts.append(f"WHEN {pred.to_sql()} THEN {val.to_sql()}")
+            parts.append(
+                f"WHEN {_unalias(pred).to_sql()} THEN {_unalias(val).to_sql()}"
+            )
         if self.else_value is not None:
-            parts.append(f"ELSE {self.else_value.to_sql()}")
+            parts.append(f"ELSE {_unalias(self.else_value).to_sql()}")
         parts.append("END")
         return "(" + " ".join(parts) + ")"
 
@@ -429,7 +632,8 @@ class _Window(Expr):
         parts = []
         if self.partition_by:
             parts.append(
-                "PARTITION BY " + ", ".join(e.to_sql() for e in self.partition_by)
+                "PARTITION BY "
+                + ", ".join(_unalias(e).to_sql() for e in self.partition_by)
             )
         if self.order_by:
             parts.append("ORDER BY " + ", ".join(_sort_sql(e) for e in self.order_by))
@@ -517,13 +721,62 @@ class _SortExpr:
     def to_sql(self) -> str:
         direction = "ASC" if self.ascending else "DESC"
         nulls = "NULLS FIRST" if self.nulls_first else "NULLS LAST"
-        return f"{self.expr.to_sql()} {direction} {nulls}"
+        return f"{_unalias(self.expr).to_sql()} {direction} {nulls}"
+
+
+_AGGREGATES = frozenset(
+    {
+        "APPROX_DISTINCT",
+        "APPROX_MEDIAN",
+        "APPROX_PERCENTILE_CONT",
+        "ARRAY_AGG",
+        "AVG",
+        "BIT_AND",
+        "BIT_OR",
+        "BIT_XOR",
+        "BOOL_AND",
+        "BOOL_OR",
+        "CORR",
+        "COUNT",
+        "COVAR_POP",
+        "COVAR_SAMP",
+        "MAX",
+        "MEDIAN",
+        "MIN",
+        "STDDEV",
+        "STDDEV_POP",
+        "STDDEV_SAMP",
+        "STRING_AGG",
+        "SUM",
+        "VAR",
+        "VAR_POP",
+        "VAR_SAMP",
+    }
+)
+
+
+def _has_aggregate(expr: Expr) -> bool:
+    """Whether an expression calls an aggregate function outside a window."""
+    # An explicit stack: a long chain of operators nests deeper than the
+    # interpreter's recursion limit allows a second walk beside to_sql().
+    pending: list[object] = [expr]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (list, tuple)):
+            pending.extend(node)
+        elif isinstance(node, Expr) and not isinstance(node, _Window):
+            if isinstance(node, _Func) and node.name.upper() in _AGGREGATES:
+                return True
+            pending.extend(
+                getattr(node, slot) for slot in getattr(type(node), "__slots__", ())
+            )
+    return False
 
 
 def _sort_sql(item: Expr | _SortExpr) -> str:
     if isinstance(item, _SortExpr):
         return item.to_sql()
-    return item.to_sql()
+    return _unalias(item).to_sql()
 
 
 # --- public builders ---

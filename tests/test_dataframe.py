@@ -7,6 +7,7 @@ produce the expected SQL but don't actually run any query.
 from __future__ import annotations
 
 import sqlite3
+from typing import Any
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -226,6 +227,79 @@ class TestSortDistinct:
         df.sort("fare").filter(col("fare") > 1).with_column("one", lit(1))
         client.sql.assert_not_called()
 
+    def test_aggregate_select_after_sort_carries_no_sort_key(
+        self, df: SpiceDataFrame
+    ) -> None:
+        """A sort key beside an aggregate is a column outside the GROUP BY."""
+        ordered = df.sort("fare")
+        assert ordered.select(F.max(col("fare")).alias("m")).to_sql() == (
+            'SELECT MAX("fare") AS "m" FROM '
+            '(SELECT * FROM (SELECT * FROM "trips") ORDER BY "fare")'
+        )
+        assert ordered.select(F.max(col("fare"))).to_sql() == (
+            ordered.aggregate(F.max(col("fare"))).to_sql()
+        )
+        nested = ordered.select("fare").select((F.sum(col("fare")) + 1).alias("s"))
+        assert "__spice_sort_0" in ordered.select("fare").to_sql()
+        assert nested.to_sql().startswith('SELECT (SUM("fare") + 1) AS "s" FROM (')
+        assert "ORDER BY" not in nested.to_sql().rsplit(")", 1)[1]
+
+    @pytest.mark.parametrize(
+        "aggregate",
+        [
+            F.sum(col("fare")),
+            F.avg(col("fare")),
+            F.mean(col("fare")),
+            F.min(col("fare")),
+            F.max(col("fare")),
+            F.count(),
+            F.count_distinct(col("fare")),
+            F.stddev(col("fare")),
+            F.variance(col("fare")),
+            F.median(col("fare")),
+            F.approx_distinct(col("fare")),
+            F.array_agg(col("fare")),
+            F.stddev_pop(col("fare")),
+            F.stddev_samp(col("fare")),
+            F.var_pop(col("fare")),
+            F.var_samp(col("fare")),
+            F.approx_median(col("fare")),
+            F.approx_percentile_cont(col("fare"), 0.5),
+            F.corr(col("fare"), col("tip")),
+            F.covar_pop(col("fare"), col("tip")),
+            F.covar_samp(col("fare"), col("tip")),
+            F.string_agg(col("city"), ","),
+            F.bool_and(col("paid")),
+            F.bool_or(col("paid")),
+            F.bit_and(col("fare")),
+            F.bit_or(col("fare")),
+            F.bit_xor(col("fare")),
+            F.count().filter(col("fare") > 1),
+            F.round(F.avg(col("fare")), 2),
+            F.case().when(F.max(col("fare")) > 1, 1).otherwise(0),
+        ],
+    )
+    def test_every_aggregate_select_after_sort_carries_no_sort_key(
+        self, df: SpiceDataFrame, aggregate: Any
+    ) -> None:
+        sql = df.sort("fare").select(aggregate.alias("x")).to_sql()
+        assert "__spice_sort_0" not in sql
+
+    def test_select_accepts_an_expression_as_deep_as_to_sql_does(
+        self, df: SpiceDataFrame
+    ) -> None:
+        predicate = col("fare") == 0
+        for i in range(1, 600):
+            predicate = predicate | (col("fare") == i)
+        sql = df.sort("fare").select(predicate.alias("p")).to_sql()
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
+
+    def test_window_select_after_sort_keeps_the_order(self, df: SpiceDataFrame) -> None:
+        """A window function returns one row per input row, so order matters."""
+        running = F.sum(col("fare")).over(order_by=[col("fare")]).alias("running")
+        sql = df.sort("fare").select("city", running).to_sql()
+        assert sql.endswith('ORDER BY "__spice_sort_0"')
+
     def test_distinct_after_sort_is_unordered(self, df: SpiceDataFrame) -> None:
         distinct = df.sort("fare").distinct()
         assert distinct.to_sql() == (
@@ -364,6 +438,21 @@ class TestAggregate:
         )
         assert "GROUP BY" in sql
         assert 'SUM("fare") AS "total"' in sql
+
+    def test_group_by_aliased_key(self, client: MagicMock) -> None:
+        """GROUP BY takes the key's expression; SQL allows no alias there."""
+        trips = SpiceDataFrame(client, "SELECT * FROM trips")
+        sql = (
+            trips.group_by((col("fare") % 2).alias("parity"))
+            .aggregate(F.count().alias("n"))
+            .to_sql()
+        )
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE trips (fare INTEGER)")
+        conn.executemany("INSERT INTO trips VALUES (?)", [(1,), (2,), (3,)])
+        cursor = conn.execute(sql)
+        assert [column[0] for column in cursor.description] == ["parity", "n"]
+        assert sorted(cursor) == [(0, 1), (1, 2)]
 
     def test_global_aggregate(self, df: SpiceDataFrame) -> None:
         sql = df.aggregate(F.count().alias("n")).to_sql()
@@ -617,3 +706,89 @@ class TestWriters:
 class TestRepr:
     def test_repr(self, df: SpiceDataFrame) -> None:
         assert "SELECT" in repr(df)
+
+
+class TestAliasedExpressionReuse:
+    """An aliased expression used outside a select list keeps its value only.
+
+    Each case runs the compiled SQL in SQLite and compares the rows with
+    those of the same query written by hand.
+    """
+
+    doubled = (col("fare") * 2).alias("doubled")
+
+    @pytest.fixture
+    def conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE trips (id INTEGER, fare INTEGER)")
+        conn.executemany("INSERT INTO trips VALUES (?, ?)", [(1, 5), (2, 20), (3, 8)])
+        return conn
+
+    @pytest.fixture
+    def trips(self, client: MagicMock) -> SpiceDataFrame:
+        mock_schema(client, "id", "fare")
+        return SpiceDataFrame(client, "SELECT * FROM trips")
+
+    def test_select_realiased(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        cursor = conn.execute(trips.select("id", self.doubled.alias("d2")).to_sql())
+        assert [column[0] for column in cursor.description] == ["id", "d2"]
+        assert sorted(cursor) == [(1, 10), (2, 40), (3, 16)]
+
+    def test_with_column(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        cursor = conn.execute(trips.with_column("d2", self.doubled).to_sql())
+        assert [column[0] for column in cursor.description] == ["id", "fare", "d2"]
+        assert sorted(cursor) == [(1, 5, 10), (2, 20, 40), (3, 8, 16)]
+
+    def test_with_columns(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        cursor = conn.execute(trips.with_columns(d2=self.doubled).to_sql())
+        assert [column[0] for column in cursor.description] == ["id", "fare", "d2"]
+
+    def test_filter(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        rows = conn.execute(trips.filter(self.doubled > 12).select("id").to_sql())
+        assert sorted(rows) == sorted(
+            conn.execute("SELECT id FROM trips WHERE fare * 2 > 12")
+        )
+
+    def test_filter_on_the_alias_itself(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        predicate = (col("fare") > 6).alias("costly")
+        rows = conn.execute(trips.filter(predicate).select("id").to_sql())
+        assert sorted(rows) == [(2,), (3,)]
+
+    def test_filter_after_sort(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        rows = conn.execute(trips.sort("id").filter(self.doubled > 12).to_sql())
+        assert list(rows) == [(2, 20), (3, 8)]
+
+    def test_sort(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        rows = conn.execute(trips.sort(self.doubled).select("id").to_sql())
+        assert list(rows) == [(1,), (3,), (2,)]
+        rows = conn.execute(trips.sort(self.doubled.desc()).select("id").to_sql())
+        assert list(rows) == [(2,), (3,), (1,)]
+
+    def test_aggregate_argument(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        sql = trips.aggregate(F.sum(self.doubled).alias("total")).to_sql()
+        assert list(conn.execute(sql)) == [(66,)]
+
+    def test_group_by_realiased_key(
+        self, trips: SpiceDataFrame, conn: sqlite3.Connection
+    ) -> None:
+        key = (col("fare") % 2).alias("odd").alias("parity")
+        cursor = conn.execute(
+            trips.group_by(key).aggregate(F.count().alias("n")).to_sql()
+        )
+        assert [column[0] for column in cursor.description] == ["parity", "n"]
+        assert sorted(cursor) == [(0, 2), (1, 1)]
+
+    def test_join_on(self, trips: SpiceDataFrame, conn: sqlite3.Connection) -> None:
+        match = (col("id", "l") == col("id", "r")).alias("same")
+        for joined in (trips.join(trips, on=match), trips.join_on(trips, match)):
+            assert len(list(conn.execute(joined.to_sql()))) == 3

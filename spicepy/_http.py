@@ -138,16 +138,36 @@ class _Retry(Retry):
         return super().increment(method, url, response, error, _pool, _stacktrace)
 
 
+READY_PATH = "/v1/ready"
+
+# https://support.cloudflare.com/hc/en-us/articles/115003011431-Troubleshooting-Cloudflare-5XX-errors
+_RETRY_STATUSES = frozenset(
+    {429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 526, 527}
+)
+
+
+def _retry(statuses: frozenset[int], respect_retry_after: bool = True) -> _Retry:
+    return _Retry(
+        total=5,
+        backoff_factor=2,
+        # Only retry 500s on GET so we don't unintentionally mutate data
+        allowed_methods=["GET"],
+        status_forcelist=statuses,
+        respect_retry_after_header=respect_retry_after,
+    )
+
+
 HttpMethod = Literal["GET", "POST", "PUT", "HEAD", "DELETE"]
 
 
 def runtime_error_detail(response: Response) -> str:
     """Return the runtime's own explanation for a failed response, if it gave one.
 
-    The runtime answers most `/v1/*` errors with a JSON object carrying a
-    ``message`` — ``{"message": "Dataset taxi_trips not found"}`` — and some with
-    a bare text body. Both say what the caller got wrong, so both are worth
-    keeping; ``requests.Response.raise_for_status`` keeps neither.
+    The runtime answers `/v1/*` errors with a JSON object carrying a
+    ``message`` — ``{"message": "Dataset taxi_trips not found"}`` — or an
+    ``error`` — ``{"error": "No data sources provided"}`` — and some with a bare
+    text body. Each says what the caller got wrong, so each is worth keeping;
+    ``requests.Response.raise_for_status`` keeps none.
     """
     try:
         payload = response.json()
@@ -155,9 +175,10 @@ def runtime_error_detail(response: Response) -> str:
         payload = None
 
     if isinstance(payload, dict):
-        message = payload.get("message")
-        if isinstance(message, str) and message.strip():
-            return message.strip()
+        for key in ("message", "error"):
+            detail = payload.get(key)
+            if isinstance(detail, str) and detail.strip():
+                return detail.strip()
 
     return (response.text or "").strip()
 
@@ -187,7 +208,8 @@ class HttpRequests:
         tls_client_key: str | Path | None = None,
         tls_root_cert: str | Path | None = None,
     ) -> None:
-        self.session = self._create_session(headers)
+        base_url = base_url.strip()
+        self.session = self._create_session(headers, base_url)
 
         # Verify the runtime against the caller's CA when one is given, else
         # against the default bundle (certifi, or REQUESTS_CA_BUNDLE). Passed on
@@ -205,7 +227,7 @@ class HttpRequests:
         if tls_client_certificate is not None and tls_client_key is not None:
             self.session.cert = (str(tls_client_certificate), str(tls_client_key))
 
-        self.base_url = base_url
+        self.base_url = base_url.rstrip("/")
 
     # pylint: disable=R0913
     # pylint: disable=R0917
@@ -388,35 +410,20 @@ class HttpRequests:
             raise SpiceAIError(f"{method} is not a valid HTTP operation")
         return _call
 
-    def _create_session(self, headers: dict[str, str]) -> Session:
+    def _create_session(self, headers: dict[str, str], base_url: str) -> Session:
         sess = Session()
         sess.headers = headers  # type: ignore[assignment]
-        sess.mount(
-            "https://",
-            HTTPAdapter(
-                max_retries=_Retry(
-                    total=5,
-                    backoff_factor=2,
-                    # Only retry 500s on GET so we don't unintentionally mutate data
-                    allowed_methods=["GET"],
-                    # https://support.cloudflare.com/hc/en-us/articles/115003011431-Troubleshooting-Cloudflare-5XX-errors
-                    status_forcelist=[
-                        429,
-                        500,
-                        502,
-                        503,
-                        504,
-                        520,
-                        521,
-                        522,
-                        523,
-                        524,
-                        526,
-                        527,
-                    ],
-                )
-            ),
-        )
+        sess.mount("https://", HTTPAdapter(max_retries=_retry(_RETRY_STATUSES)))
+        if base_url.lower().startswith("https://"):
+            # 503 from /v1/ready is the answer "not ready", not a failure to retry.
+            sess.mount(
+                f"{base_url.rstrip('/')}{READY_PATH}",
+                HTTPAdapter(
+                    max_retries=_retry(
+                        _RETRY_STATUSES - {503}, respect_retry_after=False
+                    )
+                ),
+            )
         return sess
 
 

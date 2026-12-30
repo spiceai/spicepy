@@ -55,8 +55,8 @@ client = Client(
 `Client` accepts:
 
 - **api_key** (str, optional): API key for authenticated endpoints. Falls back to the `SPICE_API_KEY` environment variable.
-- **flight_url** (str, optional): Arrow Flight endpoint. Defaults to `grpc://localhost:50051`. For Spice.ai Cloud, use the region-specific hostname `grpc+tls://<region>-prod-aws-flight.spiceai.io`.
-- **http_url** (str, optional): HTTP endpoint for control-plane operations (e.g. `refresh_dataset`). Defaults to `http://localhost:8090`. For Spice.ai Cloud, use `https://<region>-prod-aws-data.spiceai.io`.
+- **flight_url** (str, optional): Arrow Flight endpoint. Defaults to `grpc://localhost:50051`. For Spice.ai Cloud, use the region-specific hostname `grpc+tls://<region>-prod-aws-flight.spiceai.io`. White space around the address is ignored.
+- **http_url** (str, optional): HTTP endpoint for control-plane operations (e.g. `refresh_dataset`). Defaults to `http://localhost:8090`. For Spice.ai Cloud, use `https://<region>-prod-aws-data.spiceai.io`. A trailing slash is ignored, and so is white space around the address, such as the line break a value read from a file ends with.
 - **tls_root_cert** (Path or str, optional): Path to a PEM CA certificate that signed the runtime's certificate. Used to verify the server on every transport: Flight queries, parameterized (ADBC) queries, and HTTP calls such as `refresh_dataset`, `is_ready`, `runtime_status`, and `search`. Omit to use the default trust store (`certifi` for HTTP, the system roots for Flight).
 - **tls_client_certificate** (Path or str, optional): Path to a PEM-encoded client certificate for mTLS. Must be provided together with `tls_client_key`.
 - **tls_client_key** (Path or str, optional): Path to a PEM-encoded client private key for mTLS. Must be provided together with `tls_client_certificate`.
@@ -206,6 +206,10 @@ job = client.query_with_params(
 )
 ```
 
+A parameter JSON cannot carry, such as `float("nan")`, `float("inf")`, a `Decimal`, a
+`datetime` or `bytes`, raises a `ValueError` or `TypeError` that names its position
+before the query is submitted. Bind those with `sql_with_params()`.
+
 `QueryJob` exposes:
 
 - **query_id** (str): The runtime-assigned job id.
@@ -258,13 +262,17 @@ Entry points on `Client`:
 | `client.from_pandas(df)`   | DataFrame from a pandas DataFrame (inline VALUES)     |
 | `client.from_pydict(data)` | DataFrame from a column-oriented dict (inline VALUES) |
 
+`client.table(name)` and `client.describe(name)` accept a schema- or catalog-qualified name, such as `client.table("eth.recent_blocks")`. Write a part that itself contains a dot in double quotes: `client.table('"my.table"')`.
+
 DataFrame operations include `select`, `with_column(s)`, `drop`, `rename`, `cast`, `filter`/`where`, `limit`, `head`, `sort`/`order_by`, `distinct`, `union`, `intersect`, `except_`, `join`, `cross_join`, `group_by(...).aggregate(...)`, `schema`, `explain`, `to_sql`, and the materializers `collect`/`to_arrow`/`to_pandas`/`to_polars`/`to_pylist`/`to_pydict`/`count`/`show`.
 
-A sorted frame keeps its order through `limit`, `filter`, `select`, `with_column(s)`, `drop`, `rename` and `cast`, so `df.sort(col("revenue").desc()).select("city").limit(10)` returns the ten highest-revenue rows. Other operations, such as `distinct`, joins and aggregates, return rows in no set order: sort after them.
+`cast` and `Expr.cast`/`try_cast` take a SQL type name (`"BIGINT"`) or a pyarrow type, such as `pa.decimal128(10, 2)`, `pa.uint32()`, `pa.binary()` or `pa.time64("us")`. A pyarrow timestamp, time or duration keeps its unit and time zone: `col("ts").cast(pa.timestamp("ms", "UTC"))` returns a `timestamp[ms, tz=UTC]` column. A list, struct, map, dictionary, fixed-size binary or interval type works too: `col("tags").cast(pa.list_(pa.string()))` returns a `list<item: string>` column.
+
+A sorted frame keeps its order through `limit`, `filter`, `select`, `with_column(s)`, `drop`, `rename` and `cast`, so `df.sort(col("revenue").desc()).select("city").limit(10)` returns the ten highest-revenue rows. Other operations, such as `distinct`, joins and aggregates (`group_by(...).aggregate(...)`, or a `select` of aggregate functions such as `F.max`), return rows in no set order: sort after them.
 
 #### Expressions
 
-`Expr` is the expression type. Build one with `col(name)`, `lit(value)`, or any of the functions in `spicepy.functions`. Operators (`+ - * / % == != < <= > >= & | ~`) return new `Expr`s, so expressions compose without evaluating.
+`Expr` is the expression type. Build one with `col(name)`, `lit(value)`, or any of the functions in `spicepy.functions`. Operators (`+ - * / % == != < <= > >= & | ~`) return new `Expr`s, so expressions compose without evaluating. Python's `and`, `or`, `not`, `in` and chained comparisons (`1 < col("x") < 10`) cannot be overloaded, so using an `Expr` with one raises a `TypeError`: write `&`, `|`, `~`, `in_()` and `between()` instead.
 
 ```python
 from spicepy import col, lit, case

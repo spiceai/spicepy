@@ -125,6 +125,42 @@ def _use_bearer_auth(api_key: str | None, url: str | None) -> bool:
     return _cloud_app_id(api_key) is None or not _is_cloud_address(url)
 
 
+class _StatementBatches:
+    """Iterate an ADBC result stream, closing its statement afterwards.
+
+    The statement is closed once: when the stream is exhausted or fails, or
+    when this iterator is garbage collected, read from or not.
+    """
+
+    def __init__(self, reader: pa.RecordBatchReader, stmt: Any) -> None:
+        self._reader: pa.RecordBatchReader | None = reader
+        self._stmt = stmt
+        self._batches = iter(reader)
+
+    def __iter__(self) -> "_StatementBatches":
+        return self
+
+    def __next__(self) -> pa.RecordBatch:
+        try:
+            return next(self._batches)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        reader, stmt = self._reader, self._stmt
+        self._reader = self._stmt = None
+        if reader is None:
+            return
+        try:
+            reader.close()
+        finally:
+            stmt.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+
 def _stream_until_closed(
     reader: pa.RecordBatchReader,
     stmt: Any,
@@ -133,20 +169,11 @@ def _stream_until_closed(
 
     The ADBC statement owns the result stream, so it must stay open for as long
     as the caller is reading. It is released when the stream is exhausted, or
-    when the returned reader is closed or garbage collected.
+    when the returned reader is garbage collected.
     """
-    schema = reader.schema
-
-    def batches() -> Iterator[pa.RecordBatch]:
-        try:
-            yield from reader
-        finally:
-            try:
-                reader.close()
-            finally:
-                stmt.close()
-
-    return pa.RecordBatchReader.from_batches(schema, batches())
+    return pa.RecordBatchReader.from_batches(
+        reader.schema, _StatementBatches(reader, stmt)
+    )
 
 
 class _ADBCClient:
@@ -371,10 +398,15 @@ class _SpiceFlight:
                 connect_kwargs["cert_chain"] = f.read()
             with open(key_path, "rb") as f:
                 connect_kwargs["private_key"] = f.read()
-        self._flight_client = flight.connect(grpc, **connect_kwargs)
-        self._api_key = api_key
         # Kept so re-authentication doesn't drop the caller's user agent.
         self._user_agent_header = _SpiceFlight._user_agent(user_agent)
+        # gRPC drops a user-agent call header and sends its own, so the user
+        # agent reaches the server only as a channel option.
+        connect_kwargs["generic_options"] = [
+            ("grpc.primary_user_agent", self._user_agent_header[1].decode())
+        ]
+        self._flight_client = flight.connect(grpc, **connect_kwargs)
+        self._api_key = api_key
         self._bearer_auth = _use_bearer_auth(api_key, grpc)
         self.headers = [self._user_agent_header]
         self._flight_options = flight.FlightCallOptions(
@@ -526,6 +558,7 @@ class Client:
             )
 
         self.api_key = api_key
+        flight_url = flight_url.strip()
         tls_root_certs = _Cert(tls_root_cert).tls_root_certs
         # Only a CA the caller chose is forwarded to ADBC and HTTP; without one
         # they keep their own defaults (system roots, certifi/REQUESTS_CA_BUNDLE).
@@ -894,10 +927,13 @@ class Client:
         return [r["table_name"] for r in rows]
 
     def describe(self, table: str) -> "pd.DataFrame":
-        """Return column metadata (name, type, nullability) for a table."""
-        from ._sql import quote_ident
+        """Return column metadata (name, type, nullability) for a table.
 
-        return self.query_pandas(f"DESCRIBE {quote_ident(table)}")
+        ``table`` is read as :meth:`table` reads its name.
+        """
+        from ._sql import quote_table
+
+        return self.query_pandas(f"DESCRIBE {quote_table(table)}")
 
     def get_schema(self, sql: str) -> pa.Schema:
         """Return the Arrow schema of a query without materializing rows."""
@@ -965,11 +1001,16 @@ class Client:
     # ------------------------------------------------------------------
 
     def table(self, name: str) -> "SpiceDataFrame":
-        """Return a lazy DataFrame referencing ``name`` as a table."""
-        from ._dataframe import SpiceDataFrame
-        from ._sql import quote_ident
+        """Return a lazy DataFrame referencing ``name`` as a table.
 
-        return SpiceDataFrame(self, f"SELECT * FROM {quote_ident(name)}")
+        ``name`` may carry a schema and catalog (``"eth.recent_blocks"``,
+        ``"spice.public.taxi_trips"``). Write a part that itself contains a
+        dot in double quotes: ``'"my.table"'``.
+        """
+        from ._dataframe import SpiceDataFrame
+        from ._sql import quote_table
+
+        return SpiceDataFrame(self, f"SELECT * FROM {quote_table(name)}")
 
     def from_sql(self, query: str) -> "SpiceDataFrame":
         """Return a lazy DataFrame wrapping an arbitrary SQL query."""

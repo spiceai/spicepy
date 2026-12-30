@@ -6,7 +6,8 @@ import pyarrow as pa
 import pytest
 
 from spicepy import WindowFrame, case, col, lit
-from spicepy._expr import _Raw
+from spicepy import functions as F
+from spicepy._expr import _has_aggregate, _Raw
 
 
 class TestColAndLit:
@@ -44,6 +45,15 @@ class TestOperators:
 
     def test_mod(self) -> None:
         assert (col("x") % 3).to_sql() == '("x" % 3)'
+
+    def test_rmod(self) -> None:
+        assert (10 % col("x")).to_sql() == '(10 % "x")'
+
+    def test_rand(self) -> None:
+        assert (True & col("x")).to_sql() == '(TRUE AND "x")'
+
+    def test_ror(self) -> None:
+        assert (False | col("x")).to_sql() == '(FALSE OR "x")'
 
     def test_neg(self) -> None:
         assert (-col("x")).to_sql() == '(- "x")'
@@ -95,6 +105,21 @@ class TestPredicates:
 
     def test_in_empty(self) -> None:
         assert col("x").in_([]).to_sql() == "FALSE"
+
+    def test_in_literals_made_with_lit(self) -> None:
+        assert col("x").in_([lit(1), 2]).to_sql() == '("x" IN (1, 2))'
+
+    def test_in_columns_and_expressions(self) -> None:
+        expr = col("x").in_([col("y"), col("z") + 1, "a"])
+        assert expr.to_sql() == """("x" IN ("y", ("z" + 1), 'a'))"""
+
+    def test_in_function_call(self) -> None:
+        expr = col("name").in_([F.lower(col("other")), None])
+        assert expr.to_sql() == '("name" IN (LOWER("other"), NULL))'
+
+    def test_in_finds_an_aggregate_among_its_values(self) -> None:
+        assert _has_aggregate(col("x").in_([F.max(col("y"))]))
+        assert not _has_aggregate(col("x").in_([col("y"), 1]))
 
     def test_between(self) -> None:
         assert col("x").between(1, 10).to_sql() == '("x" BETWEEN 1 AND 10)'
@@ -165,6 +190,53 @@ class TestAliasAndCast:
 
     def test_try_cast_arrow_type(self) -> None:
         assert col("x").try_cast(pa.int32()).to_sql() == 'TRY_CAST("x" AS INT)'
+
+
+class TestAliasIsAProjectionName:
+    """``AS`` is valid only in a select list; elsewhere the alias is dropped."""
+
+    doubled = (col("fare") * 2).alias("doubled")
+
+    def test_last_alias_wins(self) -> None:
+        assert self.doubled.alias("d2").to_sql() == '("fare" * 2) AS "d2"'
+
+    def test_operand(self) -> None:
+        assert (self.doubled > 20).to_sql() == '(("fare" * 2) > 20)'
+        assert (lit(1) + self.doubled).to_sql() == '(1 + ("fare" * 2))'
+        assert (-self.doubled).to_sql() == '(- ("fare" * 2))'
+
+    def test_predicates(self) -> None:
+        assert self.doubled.is_null().to_sql() == '(("fare" * 2) IS NULL)'
+        assert self.doubled.between(1, 2).to_sql() == ('(("fare" * 2) BETWEEN 1 AND 2)')
+        assert col("fare").in_([self.doubled]).to_sql() == (
+            '("fare" IN (("fare" * 2)))'
+        )
+
+    def test_function_argument_and_filter(self) -> None:
+        total = F.sum(self.doubled).filter(self.doubled > 1).alias("total")
+        assert total.to_sql() == (
+            'SUM(("fare" * 2)) FILTER (WHERE (("fare" * 2) > 1)) AS "total"'
+        )
+
+    def test_cast(self) -> None:
+        assert self.doubled.cast(pa.int64()).to_sql() == (
+            'CAST(("fare" * 2) AS BIGINT)'
+        )
+
+    def test_case(self) -> None:
+        expr = case().when(self.doubled > 1, self.doubled).otherwise(self.doubled)
+        assert expr.to_sql() == (
+            '(CASE WHEN (("fare" * 2) > 1) THEN ("fare" * 2) ELSE ("fare" * 2) END)'
+        )
+
+    def test_sort_and_window(self) -> None:
+        assert self.doubled.desc().to_sql() == '("fare" * 2) DESC NULLS FIRST'
+        window = F.row_number().over(
+            partition_by=[self.doubled], order_by=[self.doubled]
+        )
+        assert window.to_sql() == (
+            'ROW_NUMBER() OVER (PARTITION BY ("fare" * 2) ORDER BY ("fare" * 2))'
+        )
 
 
 class TestSortQualifier:
