@@ -199,6 +199,13 @@ class Expr:
     def __hash__(self) -> int:
         return id(self)
 
+    def __bool__(self) -> bool:
+        raise TypeError(
+            "An Expr has no truth value, so `and`, `or`, `not`, `in`, `if` and "
+            "chained comparisons (`1 < x < 10`) cannot build SQL. Use `&`, `|` "
+            "and `~` with each comparison in parentheses, and in_() or between()."
+        )
+
 
 def _unalias(expr: Expr) -> Expr:
     """The expression an alias names.
