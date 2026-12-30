@@ -266,27 +266,136 @@ def _arrow_type_to_sql(arrow_type: Any) -> str:
     return str(arrow_type).upper()
 
 
-def _arrow_cast_type(arrow_type: Any) -> str | None:
-    """The ``arrow_cast`` name of a type no SQL type name spells, else ``None``.
+_ARROW_TYPE_NAMES = (
+    ("is_boolean", "Boolean"),
+    ("is_int8", "Int8"),
+    ("is_int16", "Int16"),
+    ("is_int32", "Int32"),
+    ("is_int64", "Int64"),
+    ("is_uint8", "UInt8"),
+    ("is_uint16", "UInt16"),
+    ("is_uint32", "UInt32"),
+    ("is_uint64", "UInt64"),
+    ("is_float16", "Float16"),
+    ("is_float32", "Float32"),
+    ("is_float64", "Float64"),
+    ("is_string", "Utf8"),
+    ("is_large_string", "LargeUtf8"),
+    ("is_string_view", "Utf8View"),
+    ("is_binary", "Binary"),
+    ("is_large_binary", "LargeBinary"),
+    ("is_binary_view", "BinaryView"),
+    ("is_date32", "Date32"),
+    ("is_date64", "Date64"),
+)
+_ARROW_LIST_NAMES = (
+    ("is_list", "List"),
+    ("is_large_list", "LargeList"),
+    ("is_list_view", "ListView"),
+    ("is_large_list_view", "LargeListView"),
+)
+_ARROW_INTERVAL_NAMES = {
+    "month_interval": "YearMonth",
+    "day_time_interval": "DayTime",
+    "month_day_nano_interval": "MonthDayNano",
+}
+
+
+def _arrow_field_name(field: Any) -> str:
+    # arrow_cast reads a quoted name as written, with no escape sequences.
+    name = field.name
+    if '"' in name or "\\" in name or not name.isprintable():
+        raise ValueError(f"Unsupported field name in a cast target: {name!r}")
+    return f'"{name}"'
+
+
+def _arrow_field_type(field: Any) -> str:
+    name = _arrow_type_name(field.type)
+    return name if field.nullable else f"non-null {name}"
+
+
+def _arrow_nested_type_name(arrow_type: Any) -> str | None:
+    import pyarrow as pa  # local import to keep base module light
+
+    for predicate, name in _ARROW_LIST_NAMES:
+        if getattr(pa.types, predicate)(arrow_type):
+            return f"{name}({_arrow_field_type(arrow_type.value_field)})"
+    if pa.types.is_fixed_size_list(arrow_type):
+        item = _arrow_field_type(arrow_type.value_field)
+        return f"FixedSizeList({arrow_type.list_size} x {item})"
+    if pa.types.is_struct(arrow_type):
+        fields = ", ".join(
+            f"{_arrow_field_name(field)}: {_arrow_field_type(field)}"
+            for field in arrow_type
+        )
+        return f"Struct({fields})"
+    if pa.types.is_map(arrow_type):
+        key = _arrow_type_name(arrow_type.key_type)
+        value = _arrow_field_type(arrow_type.item_field)
+        order = "sorted" if arrow_type.keys_sorted else "unsorted"
+        entries = f'Struct("key": non-null {key}, "value": {value})'
+        return f'Map("entries": non-null {entries}, {order})'
+    if pa.types.is_dictionary(arrow_type):
+        index = _arrow_type_name(arrow_type.index_type)
+        return f"Dictionary({index}, {_arrow_type_name(arrow_type.value_type)})"
+    return None
+
+
+def _arrow_type_name(arrow_type: Any) -> str:
+    """The name ``arrow_cast`` reads as ``arrow_type``.
 
     https://datafusion.apache.org/user-guide/sql/scalar_functions.html#arrow-cast
     """
     import pyarrow as pa  # local import to keep base module light
 
-    if not isinstance(arrow_type, pa.DataType):
-        return None
-    if pa.types.is_timestamp(arrow_type) and arrow_type.tz is not None:
-        if '"' in arrow_type.tz or "\\" in arrow_type.tz:
-            raise ValueError(f"Unsupported time zone: {arrow_type.tz!r}")
+    for predicate, name in _ARROW_TYPE_NAMES:
+        if getattr(pa.types, predicate)(arrow_type):
+            return name
+    if pa.types.is_timestamp(arrow_type):
         unit = _ARROW_UNITS[arrow_type.unit]
+        if arrow_type.tz is None:
+            return f"Timestamp({unit}, None)"
+        zone = arrow_type.tz
+        if '"' in zone or "\\" in zone or not zone.isprintable():
+            raise ValueError(f"Unsupported time zone: {arrow_type.tz!r}")
         return f'Timestamp({unit}, Some("{arrow_type.tz}"))'
-    if pa.types.is_time(arrow_type) and arrow_type.unit != "ns":
+    if pa.types.is_time(arrow_type):
         return f"Time{arrow_type.bit_width}({_ARROW_UNITS[arrow_type.unit]})"
     if pa.types.is_duration(arrow_type):
         return f"Duration({_ARROW_UNITS[arrow_type.unit]})"
-    if pa.types.is_float16(arrow_type):
-        return "Float16"
-    return None
+    if pa.types.is_interval(arrow_type):
+        return f"Interval({_ARROW_INTERVAL_NAMES[str(arrow_type)]})"
+    if pa.types.is_decimal(arrow_type):
+        bits = arrow_type.bit_width
+        return f"Decimal{bits}({arrow_type.precision}, {arrow_type.scale})"
+    if pa.types.is_fixed_size_binary(arrow_type):
+        return f"FixedSizeBinary({arrow_type.byte_width})"
+    nested = _arrow_nested_type_name(arrow_type)
+    if nested is None:
+        raise TypeError(f"Unsupported cast target: {arrow_type!r}")
+    return nested
+
+
+def _arrow_cast_type(arrow_type: Any) -> str | None:
+    """The ``arrow_cast`` name of a type no SQL type name spells, else ``None``."""
+    import pyarrow as pa  # local import to keep base module light
+
+    if not isinstance(arrow_type, pa.DataType):
+        return None
+    types = pa.types
+    by_name = (
+        (types.is_timestamp(arrow_type) and arrow_type.tz is not None)
+        or (types.is_time(arrow_type) and arrow_type.unit != "ns")
+        or types.is_duration(arrow_type)
+        or types.is_interval(arrow_type)
+        or types.is_float16(arrow_type)
+        or types.is_string_view(arrow_type)
+        or types.is_binary_view(arrow_type)
+        or (types.is_fixed_size_binary(arrow_type) and not types.is_decimal(arrow_type))
+        or types.is_nested(arrow_type)
+        or types.is_dictionary(arrow_type)
+    )
+    return _arrow_type_name(arrow_type) if by_name else None
 
 
 def _cast(inner: Expr, arrow_type: Any, is_try: bool = False) -> Expr:
