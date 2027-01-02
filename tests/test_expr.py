@@ -20,6 +20,14 @@ class TestColAndLit:
     def test_lit_int(self) -> None:
         assert lit(5).to_sql() == "5"
 
+    def test_int_past_64_bits_keeps_exact_digits(self) -> None:
+        wide = "CAST('18446744073709551617' AS DECIMAL(20, 0))"
+        assert lit(2**64 + 1).to_sql() == wide
+        assert (col("wei") - (2**64 + 1)).to_sql() == f'("wei" - {wide})'
+        assert col("wei").between(2**64 + 1, 2**64 + 2).to_sql() == (
+            f"(\"wei\" BETWEEN {wide} AND CAST('18446744073709551618' AS DECIMAL(20, 0)))"
+        )
+
     def test_lit_str(self) -> None:
         assert lit("a").to_sql() == "'a'"
 

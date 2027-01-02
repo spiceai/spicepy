@@ -104,6 +104,40 @@ class TestQuoteLiteral:
             == "MAKE_ARRAY(CAST('1.5' AS DECIMAL(2, 1)))"
         )
 
+    @pytest.mark.parametrize(
+        "value",
+        [0, -1, 2**63 - 1, -(2**63), 2**63, 2**64 - 1],
+    )
+    def test_int_in_64_bit_range_is_bare(self, value: int) -> None:
+        assert quote_literal(value) == str(value)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            # Past 64 bits a bare literal parses as a DOUBLE and rounds.
+            (2**64, "CAST('18446744073709551616' AS DECIMAL(20, 0))"),
+            (2**64 + 1, "CAST('18446744073709551617' AS DECIMAL(20, 0))"),
+            (-(2**63) - 1, "CAST('-9223372036854775809' AS DECIMAL(19, 0))"),
+            (10**75, f"CAST('1{'0' * 75}' AS DECIMAL(76, 0))"),
+            (-(10**76) + 1, f"CAST('-{'9' * 76}' AS DECIMAL(76, 0))"),
+        ],
+    )
+    def test_int_past_64_bits_keeps_exact_digits(
+        self, value: int, expected: str
+    ) -> None:
+        assert quote_literal(value) == expected
+
+    @pytest.mark.parametrize("exponent", [76, 77, 5000])
+    @pytest.mark.parametrize("sign", [1, -1])
+    def test_int_too_wide_raises(self, sign: int, exponent: int) -> None:
+        with pytest.raises(ValueError, match="at most 76"):
+            quote_literal(sign * 10**exponent)
+
+    def test_int_past_64_bits_in_list_and_struct(self) -> None:
+        wide = "CAST('18446744073709551617' AS DECIMAL(20, 0))"
+        assert quote_literal([2**64 + 1]) == f"MAKE_ARRAY({wide})"
+        assert quote_literal({"wei": 2**64 + 1}) == f"NAMED_STRUCT('wei', {wide})"
+
     @pytest.mark.parametrize("value", ["NaN", "sNaN", "Infinity", "-Infinity"])
     def test_decimal_non_finite_raises(self, value: str) -> None:
         with pytest.raises(ValueError, match="DECIMAL has no NaN or infinity"):
