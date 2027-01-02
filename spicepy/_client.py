@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -987,13 +988,15 @@ class Client:
                     writer.write_batch(batch)
 
     def write_json(self, sql: str, path: str) -> None:
-        """Write the result of ``sql`` to ``path`` as newline-delimited JSON."""
-        import json as _json
+        """Write the result of ``sql`` to ``path`` as newline-delimited JSON.
 
+        A NaN or infinite float is written as ``null``, as in the runtime's own
+        JSON results: JSON has no number for either.
+        """
         table = self.query_arrow(sql)
         with open(path, "w", encoding="utf-8") as fh:
             for row in table.to_pylist():
-                fh.write(_json.dumps(row, default=str))
+                fh.write(_json_line(row))
                 fh.write("\n")
 
     # ------------------------------------------------------------------
@@ -1428,6 +1431,28 @@ class _ArrowFlightCallThread(threading.Thread):
         super().join(timeout)
         if self._exc:
             raise self._exc
+
+
+def _json_line(row: dict[str, Any]) -> str:
+    """Encode one result row as a line of JSON."""
+    try:
+        return json.dumps(row, default=str, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(row), default=str, allow_nan=False)
+
+
+def _finite(value: Any) -> Any:
+    """``value`` with each NaN or infinite float replaced by ``None``.
+
+    https://www.rfc-editor.org/rfc/rfc8259#section-6
+    """
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
 
 
 def _dataset_path_segment(dataset: str) -> str:
