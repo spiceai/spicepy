@@ -7,9 +7,12 @@ produces a SQL fragment safe to embed in a SELECT.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._sql import quote_ident, quote_literal
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class Expr:
@@ -183,6 +186,13 @@ class Expr:
         raise TypeError(
             "index must be int (array element) or str (struct field), "
             f"got {type(key).__name__}"
+        )
+
+    def __iter__(self) -> Iterator[Expr]:
+        raise TypeError(
+            "An Expr is not iterable: expr[i] builds SQL for any index, so it "
+            "has no end. Pass a single expression where one is expected, and "
+            "wrap it in a list where a list is expected."
         )
 
     # --- sort qualifier (used inside sort()/order_by) ---
@@ -573,8 +583,7 @@ class _Func(Expr):
         order_by: Expr | _SortExpr | list[Expr | _SortExpr] | None = None,
         frame: WindowFrame | None = None,
     ) -> Expr:
-        # A bare Expr must be boxed here: Expr supports __getitem__ (array
-        # indexing), so iterating one yields index expressions forever.
+        # A bare Expr must be boxed here: an Expr is not iterable.
         if isinstance(partition_by, Expr):
             partition_by = [partition_by]
         if isinstance(order_by, (Expr, _SortExpr)):
