@@ -48,11 +48,18 @@ def _quote_number(value: int | float | Decimal) -> str:
         return "CAST('inf' AS DOUBLE)" if value > 0 else "CAST('-inf' AS DOUBLE)"
     if isinstance(value, Decimal):
         return _quote_decimal(value)
+    if isinstance(value, int) and not _MIN_INT64 <= value <= _MAX_UINT64:
+        return _quote_wide_int(value)
     return str(value)
+
+
+_MIN_INT64 = -(2**63)
+_MAX_UINT64 = 2**64 - 1
 
 
 # The widest DECIMAL the runtime holds (Arrow decimal256).
 _MAX_DECIMAL_PRECISION = 76
+_MAX_DECIMAL_BITS = (10**_MAX_DECIMAL_PRECISION).bit_length()
 
 
 def decimal_precision_scale(value: Decimal) -> tuple[int, int]:
@@ -94,6 +101,25 @@ def _quote_decimal(value: Decimal) -> str:
     return f"CAST('{value:f}' AS DECIMAL({precision}, {scale}))"
 
 
+def _quote_wide_int(value: int) -> str:
+    """Render an integer no 64-bit type holds as a DECIMAL cast of its digits.
+
+    A bare ``18446744073709551617`` parses as a DOUBLE and rounds to
+    ``18446744073709551616``.
+    """
+    # https://docs.python.org/3/library/stdtypes.html#int-max-str-digits
+    too_wide = value.bit_length() > _MAX_DECIMAL_BITS
+    digits = "" if too_wide else str(abs(value))
+    if too_wide or len(digits) > _MAX_DECIMAL_PRECISION:
+        raise ValueError(
+            "Cannot render an integer of more than "
+            f"{_MAX_DECIMAL_PRECISION} digits as a SQL literal: a SQL DECIMAL "
+            f"holds at most {_MAX_DECIMAL_PRECISION}."
+        )
+    sign = "-" if value < 0 else ""
+    return f"CAST('{sign}{digits}' AS DECIMAL({len(digits)}, 0))"
+
+
 def quote_literal(value: Any) -> str:
     """Render a Python value as a SQL literal.
 
@@ -102,10 +128,11 @@ def quote_literal(value: Any) -> str:
     ``NAMED_STRUCT(...)``); lists and dicts render their items recursively.
     A NaN or infinite float renders as a DOUBLE cast of its name, since SQL
     has no bare literal for it. A Decimal renders as a DECIMAL cast of its
-    exact digits, since a bare decimal literal parses as a lossy DOUBLE.
+    exact digits, since a bare decimal literal parses as a lossy DOUBLE, and
+    so does an int outside the 64-bit range (below -2**63 or above 2**64 - 1).
     Raises TypeError for unsupported types — use parameterized queries instead.
-    Raises ValueError for a NaN or infinite Decimal, or one with more than 76
-    digits, which a SQL DECIMAL cannot hold.
+    Raises ValueError for a NaN or infinite Decimal, or a Decimal or int with
+    more than 76 digits, which a SQL DECIMAL cannot hold.
     """
     if value is None:
         return "NULL"
